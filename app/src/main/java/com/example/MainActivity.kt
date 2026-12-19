@@ -108,6 +108,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Opening Joyride brings the floating bubble back if it was closed.
+        com.example.control.JoyrideAccessibilityService.instance?.showBubble(force = true)
+    }
+
     private fun beginStartSessionFlow() {
         if (GeminiKeyStore.read(this) == null) {
             askForApiKey()

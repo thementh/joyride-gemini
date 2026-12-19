@@ -454,10 +454,15 @@ class JoyrideAccessibilityService : AccessibilityService() {
         else -> 0xFF2F7BFF.toInt()
     }
 
-    /** Draggable bubble over every app. Tap: start/stop. Long-press: open Joyride. */
-    fun showBubble() {
+    /**
+     * Draggable bubble over every app.
+     * Tap: start/stop. Hold: an X appears at the bottom; drag onto it to close.
+     * Released anywhere else, it snaps to the nearest side edge and stays on screen.
+     */
+    fun showBubble(force: Boolean = false) {
         overlayHandler.post {
-            if (bubble != null) return@post
+            if (force) bubblePrefs.edit().putBoolean("hidden", false).apply()
+            if (bubble != null || bubblePrefs.getBoolean("hidden", false)) return@post
             try {
                 val wm = getSystemService(WindowManager::class.java)
                 val density = resources.displayMetrics.density
@@ -471,7 +476,6 @@ class JoyrideAccessibilityService : AccessibilityService() {
                         val r = width / 2f
                         fill.color = bubbleColor()
                         canvas.drawCircle(r, r, r * 0.92f, fill)
-                        // Simple microphone mark
                         val w = r * 0.30f
                         mark.style = android.graphics.Paint.Style.FILL
                         canvas.drawRoundRect(r - w / 2f, r * 0.48f, r + w / 2f, r * 1.12f, w / 2f, w / 2f, mark)
@@ -487,23 +491,27 @@ class JoyrideAccessibilityService : AccessibilityService() {
                     size,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     android.graphics.PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = android.view.Gravity.TOP or android.view.Gravity.START
-                    x = resources.displayMetrics.widthPixels - size - (6 * density).toInt()
-                    y = (resources.displayMetrics.heightPixels * 0.35f).toInt()
+                    val b = bubbleBounds(size)
+                    x = if (bubblePrefs.getBoolean("left", false)) b[0] else b[1]
+                    y = (bubblePrefs.getFloat("yFrac", 0.35f) * screen().heightPx).toInt()
+                        .coerceIn(b[2], maxOf(b[2], b[3]))
                 }
                 val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
                 var downX = 0f
                 var downY = 0f
                 var startX = 0
                 var startY = 0
-                var handled = false
-                val longPress = Runnable {
-                    if (!handled) {
-                        handled = true
-                        openJoyride()
+                var dragging = false
+                var overClose = false
+                val hold = Runnable {
+                    if (!dragging) {
+                        dragging = true
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                        showCloseTarget()
                     }
                 }
                 view.setOnTouchListener { v, e ->
@@ -513,34 +521,52 @@ class JoyrideAccessibilityService : AccessibilityService() {
                             downY = e.rawY
                             startX = lp.x
                             startY = lp.y
-                            handled = false
-                            overlayHandler.postDelayed(longPress, 600L)
+                            dragging = false
+                            overClose = false
+                            overlayHandler.postDelayed(hold, 450L)
                             true
                         }
                         android.view.MotionEvent.ACTION_MOVE -> {
                             val dx = e.rawX - downX
                             val dy = e.rawY - downY
-                            if (!handled && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
-                                handled = true
-                                overlayHandler.removeCallbacks(longPress)
+                            if (!dragging && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+                                dragging = true
+                                overlayHandler.removeCallbacks(hold)
+                                showCloseTarget()
                             }
-                            if (handled) {
-                                lp.x = startX + dx.toInt()
-                                lp.y = startY + dy.toInt()
+                            if (dragging) {
+                                val b = bubbleBounds(size)
+                                lp.x = (startX + dx.toInt()).coerceIn(b[0], maxOf(b[0], b[1]))
+                                lp.y = (startY + dy.toInt()).coerceIn(b[2], maxOf(b[2], b[3]))
+                                val target = closeTargetCenter()
+                                val cx = lp.x + size / 2f
+                                val cy = lp.y + size / 2f
+                                val near = kotlin.math.hypot(cx - target[0], cy - target[1]) < 80 * density
+                                if (near != overClose) {
+                                    overClose = near
+                                    highlightCloseTarget(near)
+                                    if (near) v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                                }
+                                if (near) {
+                                    // Magnet onto the X.
+                                    lp.x = (target[0] - size / 2f).toInt()
+                                    lp.y = (target[1] - size / 2f).toInt()
+                                }
                                 runCatching { wm.updateViewLayout(v, lp) }
                             }
                             true
                         }
-                        android.view.MotionEvent.ACTION_UP -> {
-                            overlayHandler.removeCallbacks(longPress)
-                            if (!handled) {
-                                v.performClick()
-                                toggleSession()
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            overlayHandler.removeCallbacks(hold)
+                            hideCloseTarget()
+                            when {
+                                overClose -> closeBubbleByUser()
+                                dragging -> snapBubble(v, lp, animate = true)
+                                e.actionMasked == android.view.MotionEvent.ACTION_UP -> {
+                                    v.performClick()
+                                    toggleSession()
+                                }
                             }
-                            true
-                        }
-                        android.view.MotionEvent.ACTION_CANCEL -> {
-                            overlayHandler.removeCallbacks(longPress)
                             true
                         }
                         else -> false
@@ -548,6 +574,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 }
                 wm.addView(view, lp)
                 bubble = view
+                bubbleParams = lp
                 val refresh = object : Runnable {
                     override fun run() {
                         if (bubble === view) {
@@ -564,9 +591,153 @@ class JoyrideAccessibilityService : AccessibilityService() {
     }
 
     private fun removeBubble() {
+        hideCloseTarget()
         val v = bubble ?: return
         bubble = null
+        bubbleParams = null
         runCatching { getSystemService(WindowManager::class.java).removeView(v) }
+    }
+
+    /** Closed by dragging onto the X. Comes back the next time the Joyride app is opened. */
+    private fun closeBubbleByUser() {
+        bubblePrefs.edit().putBoolean("hidden", true).apply()
+        removeBubble()
+        runCatching {
+            android.widget.Toast.makeText(
+                this,
+                "Bubble closed. Open Joyride to bring it back.",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    // ---- Close (X) target shown at the bottom while holding the bubble ----
+
+    private var closeTarget: android.view.View? = null
+
+    private fun closeTargetCenter(): FloatArray {
+        val s = screen()
+        return floatArrayOf(s.widthPx / 2f, s.heightPx - 130 * resources.displayMetrics.density)
+    }
+
+    private fun showCloseTarget() {
+        if (closeTarget != null) return
+        try {
+            val wm = getSystemService(WindowManager::class.java)
+            val density = resources.displayMetrics.density
+            val size = (64 * density).toInt()
+            val view = object : android.view.View(this) {
+                private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                private val cross = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeCap = android.graphics.Paint.Cap.ROUND
+                }
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    val r = width / 2f
+                    val active = tag == true
+                    fill.color = if (active) 0xEEE5484D.toInt() else 0xB3000000.toInt()
+                    canvas.drawCircle(r, r, if (active) r else r * 0.82f, fill)
+                    cross.strokeWidth = r * 0.12f
+                    val a = r * 0.28f
+                    canvas.drawLine(r - a, r - a, r + a, r + a, cross)
+                    canvas.drawLine(r + a, r - a, r - a, r + a, cross)
+                }
+            }
+            val center = closeTargetCenter()
+            val lp = WindowManager.LayoutParams(
+                size,
+                size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                android.graphics.PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                x = (center[0] - size / 2f).toInt()
+                y = (center[1] - size / 2f).toInt()
+            }
+            view.alpha = 0f
+            wm.addView(view, lp)
+            view.animate().alpha(1f).setDuration(150L).start()
+            closeTarget = view
+        } catch (e: Exception) {
+            android.util.Log.w("JoyrideBubble", "Could not show close target", e)
+        }
+    }
+
+    private fun highlightCloseTarget(active: Boolean) {
+        val v = closeTarget ?: return
+        v.tag = active
+        v.invalidate()
+    }
+
+    private fun hideCloseTarget() {
+        val v = closeTarget ?: return
+        closeTarget = null
+        runCatching { getSystemService(WindowManager::class.java).removeView(v) }
+    }
+
+    // ---- Magnetic edges ----
+
+    private val bubblePrefs by lazy { getSharedPreferences("joyride_bubble", MODE_PRIVATE) }
+    private var bubbleParams: WindowManager.LayoutParams? = null
+
+    /** Allowed bubble area: [minX, maxX, minY, maxY], clear of the status bar and gesture bar. */
+    private fun bubbleBounds(size: Int): IntArray {
+        val s = screen()
+        val d = resources.displayMetrics.density
+        val margin = (6 * d).toInt()
+        return intArrayOf(
+            margin,
+            s.widthPx - size - margin,
+            (56 * d).toInt(),
+            s.heightPx - size - (96 * d).toInt(),
+        )
+    }
+
+    /** Slide to the nearest left/right edge and remember the spot. */
+    private fun snapBubble(view: android.view.View, lp: WindowManager.LayoutParams, animate: Boolean) {
+        val s = screen()
+        val b = bubbleBounds(lp.width)
+        val toLeft = lp.x + lp.width / 2 < s.widthPx / 2
+        val targetX = if (toLeft) b[0] else b[1]
+        val targetY = lp.y.coerceIn(b[2], maxOf(b[2], b[3]))
+        bubblePrefs.edit()
+            .putBoolean("left", toLeft)
+            .putFloat("yFrac", targetY.toFloat() / s.heightPx)
+            .apply()
+        val wm = getSystemService(WindowManager::class.java)
+        if (!animate) {
+            lp.x = targetX
+            lp.y = targetY
+            runCatching { wm.updateViewLayout(view, lp) }
+            return
+        }
+        val fromX = lp.x
+        val fromY = lp.y
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 220L
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { a ->
+                val f = a.animatedValue as Float
+                lp.x = (fromX + (targetX - fromX) * f).toInt()
+                lp.y = (fromY + (targetY - fromY) * f).toInt()
+                if (bubble === view) runCatching { wm.updateViewLayout(view, lp) }
+            }
+            start()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Rotation or screen change: put the bubble back on a valid edge.
+        overlayHandler.postDelayed({
+            val v = bubble
+            val lp = bubbleParams
+            if (v != null && lp != null) snapBubble(v, lp, animate = false)
+        }, 300L)
     }
 
     private fun toggleSession() {
