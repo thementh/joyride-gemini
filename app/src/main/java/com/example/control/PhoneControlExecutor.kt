@@ -297,6 +297,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        showBubble()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -309,11 +310,13 @@ class JoyrideAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
+        removeBubble()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        removeBubble()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -388,6 +391,206 @@ class JoyrideAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ---------------- Prompt-free screenshots ----------------
+
+    private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    val canScreenshot: Boolean
+        get() = ((serviceInfo?.capabilities ?: 0) and
+            android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT) != 0
+
+    /** Full-screen JPEG via AccessibilityService.takeScreenshot (no MediaProjection consent needed). */
+    suspend fun captureJpeg(width: Int, height: Int, quality: Int): ByteArray? = suspendCancellableCoroutine { cont ->
+        try {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val bytes = try {
+                            val buffer = result.hardwareBuffer
+                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            val soft = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            hw?.recycle()
+                            buffer.close()
+                            if (soft == null) {
+                                null
+                            } else {
+                                val scaled = android.graphics.Bitmap.createScaledBitmap(soft, width, height, true)
+                                val out = java.io.ByteArrayOutputStream()
+                                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                                if (scaled !== soft) scaled.recycle()
+                                soft.recycle()
+                                out.toByteArray()
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (cont.isActive) cont.resume(bytes)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+            )
+        } catch (_: Exception) {
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+
+    // ---------------- Floating bubble ----------------
+
+    private var bubble: android.view.View? = null
+
+    private fun sessionActive(): Boolean = when (JoyrideSessionStore.state.value.status) {
+        is SessionStatus.Connecting, is SessionStatus.Listening, is SessionStatus.Working -> true
+        else -> false
+    }
+
+    private fun bubbleColor(): Int = when (JoyrideSessionStore.state.value.status) {
+        is SessionStatus.Listening, is SessionStatus.Working -> 0xFF10B981.toInt()
+        is SessionStatus.Connecting -> 0xFFF59E0B.toInt()
+        else -> 0xFF2F7BFF.toInt()
+    }
+
+    /** Draggable bubble over every app. Tap: start/stop. Long-press: open Joyride. */
+    fun showBubble() {
+        overlayHandler.post {
+            if (bubble != null) return@post
+            try {
+                val wm = getSystemService(WindowManager::class.java)
+                val density = resources.displayMetrics.density
+                val size = (54 * density).toInt()
+                val view = object : android.view.View(this) {
+                    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    private val mark = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                    }
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        val r = width / 2f
+                        fill.color = bubbleColor()
+                        canvas.drawCircle(r, r, r * 0.92f, fill)
+                        // Simple microphone mark
+                        val w = r * 0.30f
+                        mark.style = android.graphics.Paint.Style.FILL
+                        canvas.drawRoundRect(r - w / 2f, r * 0.48f, r + w / 2f, r * 1.12f, w / 2f, w / 2f, mark)
+                        mark.style = android.graphics.Paint.Style.STROKE
+                        mark.strokeWidth = r * 0.09f
+                        canvas.drawArc(r - r * 0.34f, r * 0.62f, r + r * 0.34f, r * 1.30f, 0f, 180f, false, mark)
+                        mark.style = android.graphics.Paint.Style.FILL
+                        canvas.drawRect(r - r * 0.045f, r * 1.30f, r + r * 0.045f, r * 1.50f, mark)
+                    }
+                }
+                val lp = WindowManager.LayoutParams(
+                    size,
+                    size,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                    x = resources.displayMetrics.widthPixels - size - (6 * density).toInt()
+                    y = (resources.displayMetrics.heightPixels * 0.35f).toInt()
+                }
+                val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+                var downX = 0f
+                var downY = 0f
+                var startX = 0
+                var startY = 0
+                var handled = false
+                val longPress = Runnable {
+                    if (!handled) {
+                        handled = true
+                        openJoyride()
+                    }
+                }
+                view.setOnTouchListener { v, e ->
+                    when (e.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            downX = e.rawX
+                            downY = e.rawY
+                            startX = lp.x
+                            startY = lp.y
+                            handled = false
+                            overlayHandler.postDelayed(longPress, 600L)
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            val dx = e.rawX - downX
+                            val dy = e.rawY - downY
+                            if (!handled && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+                                handled = true
+                                overlayHandler.removeCallbacks(longPress)
+                            }
+                            if (handled) {
+                                lp.x = startX + dx.toInt()
+                                lp.y = startY + dy.toInt()
+                                runCatching { wm.updateViewLayout(v, lp) }
+                            }
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_UP -> {
+                            overlayHandler.removeCallbacks(longPress)
+                            if (!handled) {
+                                v.performClick()
+                                toggleSession()
+                            }
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_CANCEL -> {
+                            overlayHandler.removeCallbacks(longPress)
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                wm.addView(view, lp)
+                bubble = view
+                val refresh = object : Runnable {
+                    override fun run() {
+                        if (bubble === view) {
+                            view.invalidate()
+                            overlayHandler.postDelayed(this, 700L)
+                        }
+                    }
+                }
+                overlayHandler.post(refresh)
+            } catch (e: Exception) {
+                android.util.Log.w("JoyrideBubble", "Could not show bubble", e)
+            }
+        }
+    }
+
+    private fun removeBubble() {
+        val v = bubble ?: return
+        bubble = null
+        runCatching { getSystemService(WindowManager::class.java).removeView(v) }
+    }
+
+    private fun toggleSession() {
+        try {
+            if (sessionActive()) {
+                startService(com.example.live.JoyrideLiveService.createStopIntent(this))
+            } else {
+                startActivity(
+                    Intent(this, com.example.QuickStartActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                )
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("JoyrideBubble", "Toggle failed", e)
+        }
+    }
+
+    private fun openJoyride() {
+        try {
+            startActivity(Intent(this, com.example.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+        }
+    }
+
     data class ScreenElement(val id: Int, val role: String, val label: String, val x: Int, val y: Int)
 
     @Volatile var lastElements: List<ScreenElement> = emptyList()
@@ -397,7 +600,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
     fun readScreen(max: Int = 90): List<ScreenElement> {
         val screen = screen()
         val out = mutableListOf<ScreenElement>()
-        val roots = windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
+        val roots = windows.filter { it.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
         for (root in roots) collect(root, screen, out, max, 0)
         lastElements = out
         return out

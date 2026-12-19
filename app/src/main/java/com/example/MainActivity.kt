@@ -165,6 +165,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestScreenCaptureConsent() {
+        // With Joyride Controls on, screenshots come from it: no screen-sharing prompt.
+        val controls = com.example.control.JoyrideAccessibilityService.instance
+        if (controls != null && controls.canScreenshot) {
+            viewModel.dismissPermissionNotice()
+            startForegroundService(JoyrideLiveService.createQuickStartIntent(this))
+            return
+        }
         val projectionManager = getSystemService(MediaProjectionManager::class.java)
         mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
     }
@@ -187,4 +194,23 @@ class MainActivity : ComponentActivity() {
     private fun hasNotificationPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
+}
+
+/** Invisible trampoline used by the floating bubble: starts a session with no prompts. */
+class QuickStartActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val controls = com.example.control.JoyrideAccessibilityService.instance
+        val ready = controls != null && controls.canScreenshot &&
+            GeminiKeyStore.read(this) != null &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (ready) {
+            startForegroundService(JoyrideLiveService.createQuickStartIntent(this))
+        } else {
+            // First run or something missing: open the app so the user can finish setup.
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        finish()
+    }
 }

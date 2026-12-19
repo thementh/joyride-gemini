@@ -31,6 +31,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible trampoline for the floating bubble: starts a session with no screen-sharing prompt. -->
+        <activity
+            android:name=".QuickStartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".live.JoyrideLiveService"
             android:exported="false"

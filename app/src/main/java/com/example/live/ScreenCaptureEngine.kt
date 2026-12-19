@@ -32,7 +32,7 @@ private const val TAG = "ScreenCaptureEngine"
 class ScreenCaptureEngine(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val mediaProjection: MediaProjection,
+    private val mediaProjection: MediaProjection?,
     private val onProjectionStopped: () -> Unit,
 ) {
     companion object {
@@ -74,28 +74,25 @@ class ScreenCaptureEngine(
         captureThread = thread
         captureHandler = handler
 
-        // Android 14+ requires registering a MediaProjection.Callback before createVirtualDisplay.
-        mediaProjection.registerCallback(projectionCallback, handler)
-
-        val reader = ImageReader.newInstance(
-            captureWidth,
-            captureHeight,
-            PixelFormat.RGBA_8888,
-            2,
-        )
-        imageReader = reader
-
-        val densityDpi = context.resources.displayMetrics.densityDpi
-        virtualDisplay = mediaProjection.createVirtualDisplay(
-            "JoyrideVirtualDisplay",
-            captureWidth,
-            captureHeight,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            handler,
-        )
+        // No MediaProjection = screenshots come from Joyride Controls (no screen-sharing prompt).
+        val projection = mediaProjection
+        if (projection != null) {
+            // Android 14+ requires registering a MediaProjection.Callback before createVirtualDisplay.
+            projection.registerCallback(projectionCallback, handler)
+            val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            val densityDpi = context.resources.displayMetrics.densityDpi
+            virtualDisplay = projection.createVirtualDisplay(
+                "JoyrideVirtualDisplay",
+                captureWidth,
+                captureHeight,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler,
+            )
+        }
 
         periodicJob = scope.launch(Dispatchers.IO) {
             // Brief warm-up so VirtualDisplay renders its first frame
@@ -130,8 +127,12 @@ class ScreenCaptureEngine(
         }
     }
 
-    private fun captureLatestJpeg(): ByteArray? {
+    private suspend fun captureLatestJpeg(): ByteArray? {
         if (released.get()) return null
+        if (mediaProjection == null) {
+            return com.example.control.JoyrideAccessibilityService.instance
+                ?.captureJpeg(captureWidth, captureHeight, JPEG_QUALITY)
+        }
         val reader = imageReader ?: return null
         val image = try {
             reader.acquireLatestImage()
@@ -191,12 +192,12 @@ class ScreenCaptureEngine(
         imageReader = null
 
         try {
-            mediaProjection.unregisterCallback(projectionCallback)
+            mediaProjection?.unregisterCallback(projectionCallback)
         } catch (_: Exception) {
         }
 
         try {
-            mediaProjection.stop()
+            mediaProjection?.stop()
         } catch (_: Exception) {
         }
 

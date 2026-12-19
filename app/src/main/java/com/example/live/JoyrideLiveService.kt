@@ -81,6 +81,10 @@ class JoyrideLiveService : Service() {
             putExtra(EXTRA_RESULT_DATA, resultData)
         }
 
+        /** Starts a session with screenshots from Joyride Controls instead of MediaProjection. */
+        fun createQuickStartIntent(context: Context): Intent =
+            Intent(context, JoyrideLiveService::class.java).apply { action = ACTION_START }
+
         fun createStopIntent(context: Context): Intent =
             Intent(context, JoyrideLiveService::class.java).apply {
                 action = ACTION_STOP
@@ -139,7 +143,9 @@ class JoyrideLiveService : Service() {
             ACTION_START -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
                 val resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                if (resultCode == Int.MIN_VALUE || resultData == null) {
+                if ((resultCode == Int.MIN_VALUE || resultData == null) &&
+                    com.example.control.JoyrideAccessibilityService.instance?.canScreenshot != true
+                ) {
                     JoyrideSessionStore.updateStatus(
                         SessionStatus.Error("Screen capture permission token was missing.")
                     )
@@ -152,7 +158,7 @@ class JoyrideLiveService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startLiveSession(resultCode: Int, resultData: Intent) {
+    private fun startLiveSession(resultCode: Int, resultData: Intent?) {
         stopping.set(false)
         JoyrideSessionStore.resetSessionOverlays()
         JoyrideSessionStore.updateStatus(SessionStatus.Connecting)
@@ -162,14 +168,18 @@ class JoyrideLiveService : Service() {
         startForeground(
             NOTIFICATION_ID,
             notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            if (resultData != null) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            },
         )
 
         registerScreenLockWatcher()
 
         val projectionManager = getSystemService(MediaProjectionManager::class.java)
-        val projection = try {
+        val projection = if (resultData == null) null else try {
             projectionManager.getMediaProjection(resultCode, resultData)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create MediaProjection", e)
@@ -177,7 +187,7 @@ class JoyrideLiveService : Service() {
             return
         }
 
-        if (projection == null) {
+        if (resultData != null && projection == null) {
             failAndStop("Screen capture permission was revoked.")
             return
         }
