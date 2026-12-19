@@ -72,9 +72,8 @@ data class VoiceStageState(
     val focusedField: FocusedStageField = FocusedStageField.DRAFT_NOTE,
     val submittedNotes: List<String> = emptyList(),
     val quickToggles: Map<String, Boolean> = mapOf(
-        "Voice Chime" to true,
-        "High Contrast" to false,
-        "Auto Captions" to true,
+        "Talk me through it" to true,
+        "Live captions" to true,
     ),
     val lastGestureNote: String? = null,
 )

@@ -347,6 +347,29 @@ class JoyrideLiveService : Service() {
                     audio.enqueuePcm24k(Base64.decode(data, Base64.DEFAULT))
                 }
             }
+            // Live captions: what the user said and what Gemini is saying.
+            val heard = content["inputTranscription"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+            val said = content["outputTranscription"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+            if (heard != null) {
+                if (userTurnDone) {
+                    userCaption.clear()
+                    userTurnDone = false
+                }
+                userCaption.append(heard)
+            }
+            if (said != null) {
+                if (modelTurnDone) {
+                    geminiCaption.clear()
+                    modelTurnDone = false
+                    userTurnDone = true
+                }
+                geminiCaption.append(said)
+            }
+            if ((heard != null || said != null) && optionOn("Live captions")) {
+                com.example.control.JoyrideAccessibilityService.instance
+                    ?.showCaptions(userCaption.toString(), geminiCaption.toString())
+            }
+            if (content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) modelTurnDone = true
             return
         }
 
@@ -427,6 +450,25 @@ class JoyrideLiveService : Service() {
         }
     }
 
+    private val userCaption = StringBuilder()
+    private val geminiCaption = StringBuilder()
+    @Volatile private var userTurnDone = true
+    @Volatile private var modelTurnDone = true
+
+    private fun optionOn(label: String): Boolean =
+        JoyrideSessionStore.state.value.voiceStage.quickToggles[label] ?: true
+
+    private fun directSystemInstruction(): String =
+        if (!optionOn("Talk me through it")) {
+            JoyrideAiSpec.SYSTEM_INSTRUCTION
+        } else {
+            JoyrideAiSpec.SYSTEM_INSTRUCTION +
+                " Talk the user through your work out loud: before each action, say in a few words what " +
+                "you are about to do and why. After it, say briefly whether it worked. If something is not " +
+                "working, say so and say what you will try next. When the task is finished, say so. " +
+                "Keep each of these updates to one short sentence."
+        }
+
     private fun sendDirect(socket: WebSocket, json: String) {
         if (!stopping.get()) socket.send(json)
     }
@@ -450,8 +492,9 @@ class JoyrideLiveService : Service() {
     private fun buildDirectSetup(): String =
         "{\"setup\":{\"model\":\"models/" + JoyrideAiSpec.LIVE_MODEL_NAME + "\"," +
             "\"generationConfig\":{\"responseModalities\":[\"AUDIO\"]}," +
-            "\"systemInstruction\":{\"parts\":[{\"text\":" + JsonPrimitive(JoyrideAiSpec.SYSTEM_INSTRUCTION).toString() + "}]}," +
+            "\"systemInstruction\":{\"parts\":[{\"text\":" + JsonPrimitive(directSystemInstruction()).toString() + "}]}," +
             "\"tools\":[" + DIRECT_TOOLS_JSON + "]," +
+            "\"outputAudioTranscription\":{},\"inputAudioTranscription\":{}," +
             "\"contextWindowCompression\":{\"slidingWindow\":{}}}}"
 
     private fun startAutoEndCountdown() {
@@ -492,6 +535,7 @@ class JoyrideLiveService : Service() {
     }
 
     private fun cleanupResources() {
+        com.example.control.JoyrideAccessibilityService.instance?.clearCaptions()
         directSocket?.cancel()
         directSocket = null
         timeoutJob?.cancel()

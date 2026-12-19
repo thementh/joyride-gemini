@@ -311,6 +311,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         removeBubble()
+        removeCaptionNow()
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
@@ -609,6 +610,75 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
+    }
+
+    // ---- Live captions over any app ----
+
+    private var captionView: android.widget.TextView? = null
+    private val hideCaptionRunnable = Runnable { removeCaptionNow() }
+
+    /** Shows "You: ..." and "Gemini: ..." near the top of the screen; fades after 6 s of quiet. */
+    fun showCaptions(userText: String, geminiText: String) {
+        overlayHandler.post {
+            try {
+                val text = buildString {
+                    val u = userText.trim()
+                    val g = geminiText.trim()
+                    if (u.isNotEmpty()) append("You: ").append(u.takeLast(120))
+                    if (g.isNotEmpty()) {
+                        if (isNotEmpty()) append('\n')
+                        append("Gemini: ").append(g.takeLast(220))
+                    }
+                }
+                if (text.isEmpty()) return@post
+                var tv = captionView
+                if (tv == null) {
+                    val wm = getSystemService(WindowManager::class.java)
+                    val d = resources.displayMetrics.density
+                    tv = android.widget.TextView(this).apply {
+                        setTextColor(android.graphics.Color.WHITE)
+                        textSize = 15f
+                        setLineSpacing(0f, 1.1f)
+                        val pad = (12 * d).toInt()
+                        setPadding(pad, (8 * d).toInt(), pad, (8 * d).toInt())
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            cornerRadius = 16 * d
+                            setColor(0xD9111827.toInt())
+                        }
+                    }
+                    val lp = WindowManager.LayoutParams(
+                        screen().widthPx - (24 * d).toInt(),
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        android.graphics.PixelFormat.TRANSLUCENT,
+                    ).apply {
+                        gravity = android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL
+                        y = (44 * d).toInt()
+                    }
+                    wm.addView(tv, lp)
+                    captionView = tv
+                }
+                tv.text = text
+                overlayHandler.removeCallbacks(hideCaptionRunnable)
+                overlayHandler.postDelayed(hideCaptionRunnable, 6000L)
+            } catch (e: Exception) {
+                android.util.Log.w("JoyrideCaptions", "Could not show captions", e)
+            }
+        }
+    }
+
+    fun clearCaptions() {
+        overlayHandler.post { removeCaptionNow() }
+    }
+
+    private fun removeCaptionNow() {
+        overlayHandler.removeCallbacks(hideCaptionRunnable)
+        val v = captionView ?: return
+        captionView = null
+        runCatching { getSystemService(WindowManager::class.java).removeView(v) }
     }
 
     // ---- Close (X) target shown at the bottom while holding the bubble ----
