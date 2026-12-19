@@ -107,6 +107,11 @@ class ScreenCaptureEngine(
     /**
      * Schedules an extra fresh screenshot 400 ms after a tool action executes.
      */
+    /** Captures and sends a screenshot right now (used to show Gemini the result of its action). */
+    suspend fun captureNow() {
+        if (!released.get()) captureAndEmitFrame()
+    }
+
     fun schedulePostActionFrame(delayMs: Long = POST_ACTION_DELAY_MS) {
         scope.launch(Dispatchers.IO) {
             delay(delayMs)

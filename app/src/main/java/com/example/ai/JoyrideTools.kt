@@ -18,7 +18,13 @@ object JoyrideAiSpec {
             "screen and the ids change. Use type_text only after tapping a text field. Keep spoken replies " +
             "short. Before buying anything, sending a message, posting, deleting data or changing " +
             "settings, say what you're about to do and wait for the user to say yes. Never enter " +
-            "passwords or payment details. Call end_session when the user is done."
+            "passwords or payment details. Call end_session when the user is done. " +
+            "Remember any rules or steps the user teaches you during the session and apply them every time " +
+            "without being reminded. Many apps need two steps: after you tap to select something, look at the " +
+            "new screenshot for a highlight, marker or circle that appeared, and tap it to finish the action. " +
+            "When the user gives an ongoing task such as 'keep playing', keep going on your own: act, look at " +
+            "the result, use the wait tool while the other side moves or the app loads, then act again, until " +
+            "the task is finished or the user says stop. For board games, tap the exact center of squares and pieces."
 }
 
 sealed interface JoyrideToolCall {

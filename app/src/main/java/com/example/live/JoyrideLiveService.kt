@@ -398,6 +398,13 @@ class JoyrideLiveService : Service() {
                             true
                         }
                     }
+                    "wait" -> {
+                        val secs = (args["seconds"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 2.0)
+                            .coerceIn(0.5, 10.0)
+                        kotlinx.coroutines.delay((secs * 1000).toLong())
+                        detail = "Waited " + secs + " seconds."
+                        true
+                    }
                     "tap_element", "long_press_element" -> {
                         val wanted = args["id"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.toInt()
                         val element = controls?.lastElements?.firstOrNull { it.id == wanted }
@@ -422,6 +429,10 @@ class JoyrideLiveService : Service() {
                 val result = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
                     "result" to JsonPrimitive(if (ok) "ok" else "failed")
                 )
+                if (ok && name != "end_session" && name != "read_screen") {
+                    detail = (detail?.let { it + " " } ?: "") +
+                        "A fresh screenshot of the result was sent just before this reply; look at it before your next step."
+                }
                 detail?.let { result["details"] = JsonPrimitive(it) }
                 lastAction = name.replace('_', ' ') + if (ok) " ✓" else " ✗"
                 if (optionOn("Live captions")) {
@@ -435,6 +446,12 @@ class JoyrideLiveService : Service() {
                 if (id != null) fields["id"] = JsonPrimitive(id)
                 responses += JsonObject(fields)
             }
+            if (!endedByTool && !stopping.get()) {
+                // Let the screen settle, then send the result screenshot BEFORE the tool response,
+                // so Gemini always sees what its action did (e.g. a green target circle) before its next step.
+                kotlinx.coroutines.delay(ScreenCaptureEngine.POST_ACTION_DELAY_MS)
+                capture.captureNow()
+            }
             sendDirect(
                 socket,
                 JsonObject(
@@ -442,7 +459,6 @@ class JoyrideLiveService : Service() {
                 ).toString(),
             )
             if (!endedByTool && !stopping.get()) {
-                capture.schedulePostActionFrame(ScreenCaptureEngine.POST_ACTION_DELAY_MS)
                 JoyrideSessionStore.updateStatus(SessionStatus.Listening)
                 updateNotification(getString(R.string.notification_text_listening))
             }
@@ -654,6 +670,7 @@ private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
 {"behavior":"BLOCKING","name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
 {"behavior":"BLOCKING","name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
 {"behavior":"BLOCKING","name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"behavior":"BLOCKING","name":"wait","description":"Wait a few seconds (for example while a game opponent moves or a page loads), then get a fresh screenshot.","parameters":{"type":"OBJECT","properties":{"seconds":{"type":"NUMBER","description":"0.5 to 10"}},"required":["seconds"]}},
 {"behavior":"BLOCKING","name":"end_session","description":"End the session when the user is done."},
 {"behavior":"BLOCKING","name":"read_screen","description":"List the visible buttons, text and input fields with ids and exact 0-1000 center coordinates. Call this before tapping."},
 {"behavior":"BLOCKING","name":"tap_element","description":"Tap a UI element by its id from the latest read_screen result. More accurate than tap(x, y).","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}},
