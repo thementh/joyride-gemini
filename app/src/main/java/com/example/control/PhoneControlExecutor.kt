@@ -347,31 +347,69 @@ class JoyrideAccessibilityService : AccessibilityService() {
 
     private val overlayHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
-    /** Debug dot drawn over any app at the exact pixel a gesture is dispatched to. */
+    /**
+     * Game-style pointer drawn over any app at the exact pixel a gesture is dispatched to:
+     * a mountain-shaped arrowhead whose peak (tip) is the tap point.
+     */
     fun showTapDot(px: Float, py: Float) {
         overlayHandler.post {
             try {
                 val wm = getSystemService(WindowManager::class.java)
                 val density = resources.displayMetrics.density
-                val size = (30 * density).toInt()
-                val dot = object : android.view.View(this) {
-                    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = 0xCC2F7BFF.toInt()
+                val w = (34 * density).toInt()
+                val h = (38 * density).toInt()
+                val tipInset = 2f * density
+                val pointer = object : android.view.View(this) {
+                    private val body = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.FILL
                     }
-                    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                         style = android.graphics.Paint.Style.STROKE
-                        strokeWidth = 2.5f * density
+                        strokeWidth = 2.2f * density
+                        strokeJoin = android.graphics.Paint.Join.ROUND
                         color = android.graphics.Color.WHITE
                     }
+                    private val snow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                    }
+                    private val tip = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xFFFF3B30.toInt()
+                    }
                     override fun onDraw(canvas: android.graphics.Canvas) {
-                        val r = width / 2f
-                        canvas.drawCircle(r, r, r * 0.42f, fill)
-                        canvas.drawCircle(r, r, r - ring.strokeWidth, ring)
+                        val cx = width / 2f
+                        val top = tipInset
+                        val bottom = height - 3f * density
+                        // Mountain arrowhead: peak at the tap point, notched base like a game cursor.
+                        val outline = android.graphics.Path().apply {
+                            moveTo(cx, top)
+                            lineTo(width - 3f * density, bottom)
+                            lineTo(cx, bottom - height * 0.24f)
+                            lineTo(3f * density, bottom)
+                            close()
+                        }
+                        body.shader = android.graphics.LinearGradient(
+                            0f, top, 0f, bottom,
+                            0xFF00E5FF.toInt(), 0xFF2F5BFF.toInt(),
+                            android.graphics.Shader.TileMode.CLAMP,
+                        )
+                        canvas.drawPath(outline, body)
+                        // Snow cap near the peak
+                        val cap = android.graphics.Path().apply {
+                            moveTo(cx, top)
+                            lineTo(cx + width * 0.16f, top + height * 0.24f)
+                            lineTo(cx, top + height * 0.18f)
+                            lineTo(cx - width * 0.16f, top + height * 0.24f)
+                            close()
+                        }
+                        canvas.drawPath(cap, snow)
+                        canvas.drawPath(outline, edge)
+                        // Exact tap point
+                        canvas.drawCircle(cx, top, 2.6f * density, tip)
                     }
                 }
                 val lp = WindowManager.LayoutParams(
-                    size,
-                    size,
+                    w,
+                    h,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -380,13 +418,14 @@ class JoyrideAccessibilityService : AccessibilityService() {
                     android.graphics.PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = android.view.Gravity.TOP or android.view.Gravity.START
-                    x = (px - size / 2f).toInt()
-                    y = (py - size / 2f).toInt()
+                    // Put the peak exactly on the tap point.
+                    x = (px - w / 2f).toInt()
+                    y = (py - tipInset).toInt()
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 }
-                wm.addView(dot, lp)
+                wm.addView(pointer, lp)
                 // Gone before the post-action screenshot (sent ~400 ms after the action).
-                overlayHandler.postDelayed({ runCatching { wm.removeView(dot) } }, 330L)
+                overlayHandler.postDelayed({ runCatching { wm.removeView(pointer) } }, 330L)
             } catch (_: Exception) {
             }
         }
@@ -419,7 +458,9 @@ class JoyrideAccessibilityService : AccessibilityService() {
                             } else {
                                 val scaled = android.graphics.Bitmap.createScaledBitmap(soft, width, height, true)
                                 val out = java.io.ByteArrayOutputStream()
-                                scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                                val sent = if (precisionGridOn()) drawPrecisionGrid(scaled) else scaled
+                                sent.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                                if (sent !== scaled) sent.recycle()
                                 if (scaled !== soft) scaled.recycle()
                                 soft.recycle()
                                 out.toByteArray()

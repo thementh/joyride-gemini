@@ -74,6 +74,7 @@ data class VoiceStageState(
     val quickToggles: Map<String, Boolean> = mapOf(
         "Talk me through it" to true,
         "Live captions" to true,
+        "Precision grid" to true,
     ),
     val lastGestureNote: String? = null,
 )

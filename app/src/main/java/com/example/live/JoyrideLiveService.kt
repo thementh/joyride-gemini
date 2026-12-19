@@ -464,7 +464,16 @@ class JoyrideLiveService : Service() {
     private fun optionOn(label: String): Boolean =
         JoyrideSessionStore.state.value.voiceStage.quickToggles[label] ?: true
 
-    private fun directSystemInstruction(): String =
+    private fun directSystemInstruction(): String = baseInstruction() + gridInstruction()
+
+    private fun gridInstruction(): String =
+        if (!optionOn("Precision grid")) "" else
+            " Each screenshot has a faint magenta grid in the same 0-1000 coordinates you use: thin lines " +
+                "every 50 units and labeled lines every 100. When you tap something by coordinates, read its " +
+                "position off the nearest grid lines and aim for the exact center of the target, for example " +
+                "the middle of a game square, not its edge. The grid is not part of the app; never tap it."
+
+    private fun baseInstruction(): String =
         if (!optionOn("Talk me through it")) {
             JoyrideAiSpec.SYSTEM_INSTRUCTION
         } else {

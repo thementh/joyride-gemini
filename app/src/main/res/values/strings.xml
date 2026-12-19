@@ -43,7 +43,7 @@
     <string name="status_ended">Ended</string>
     <string name="home_session_timer_prefix">Auto-ends in</string>
     <string name="home_sandbox_title">Options</string>
-    <string name="home_sandbox_subtitle">Talk me through it: Gemini says what it is doing. Live captions: shows its words on screen. Applies when you press Start.</string>
+    <string name="home_sandbox_subtitle">Talk me through it: Gemini says what it is doing. Live captions: shows its words on screen. Precision grid: helps it tap the exact spot. Applies when you press Start.</string>
     <string name="home_sandbox_note_label">Voice Draft Field</string>
     <string name="home_sandbox_note_placeholder">Ask Gemini to type here…</string>
     <string name="home_sandbox_password_label">Protected Password Field (Blocked)</string>

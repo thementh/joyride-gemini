@@ -162,7 +162,13 @@ class ScreenCaptureEngine(
             }
 
             val stream = ByteArrayOutputStream()
-            outputBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)
+            val sent = if (com.example.control.precisionGridOn()) {
+                com.example.control.drawPrecisionGrid(outputBitmap)
+            } else {
+                outputBitmap
+            }
+            sent.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream)
+            if (sent !== outputBitmap) sent.recycle()
             stream.toByteArray()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to encode screenshot to JPEG", e)
