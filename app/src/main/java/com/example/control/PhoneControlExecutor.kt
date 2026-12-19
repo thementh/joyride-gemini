@@ -579,6 +579,8 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 val refresh = object : Runnable {
                     override fun run() {
                         if (bubble === view) {
+                            // See-through while a session runs, so it hides less of the app.
+                            view.alpha = if (sessionActive()) 0.55f else 1f
                             view.invalidate()
                             overlayHandler.postDelayed(this, 700L)
                         }
@@ -588,6 +590,27 @@ class JoyrideAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 android.util.Log.w("JoyrideBubble", "Could not show bubble", e)
             }
+        }
+    }
+
+    private val restoreBubbleTouch = Runnable {
+        val v = bubble
+        val lp = bubbleParams
+        if (v != null && lp != null) {
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            runCatching { getSystemService(WindowManager::class.java).updateViewLayout(v, lp) }
+        }
+    }
+
+    /** Lets Gemini's gestures go through the bubble (it would otherwise catch taps under it). */
+    fun passThroughBubble(durationMs: Long) {
+        overlayHandler.post {
+            val v = bubble ?: return@post
+            val lp = bubbleParams ?: return@post
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            runCatching { getSystemService(WindowManager::class.java).updateViewLayout(v, lp) }
+            overlayHandler.removeCallbacks(restoreBubbleTouch)
+            overlayHandler.postDelayed(restoreBubbleTouch, durationMs)
         }
     }
 
@@ -618,7 +641,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
     private val hideCaptionRunnable = Runnable { removeCaptionNow() }
 
     /** Shows "You: ..." and "Gemini: ..." near the top of the screen; fades after 6 s of quiet. */
-    fun showCaptions(userText: String, geminiText: String) {
+    fun showCaptions(userText: String, geminiText: String, action: String = "") {
         overlayHandler.post {
             try {
                 val text = buildString {
@@ -628,6 +651,10 @@ class JoyrideAccessibilityService : AccessibilityService() {
                     if (g.isNotEmpty()) {
                         if (isNotEmpty()) append('\n')
                         append("Gemini: ").append(g.takeLast(220))
+                    }
+                    if (action.isNotEmpty()) {
+                        if (isNotEmpty()) append('\n')
+                        append("Doing: ").append(action)
                     }
                 }
                 if (text.isEmpty()) return@post
@@ -967,6 +994,8 @@ class AccessibilityControlExecutor(
         val p = CoordinateMapper.toScreenPixels(x, y, screen)
         val path = Path().apply { moveTo(p.x, p.y) }
         svc.showTapDot(p.x, p.y)
+        svc.passThroughBubble(holdMs + 400L)
+        kotlinx.coroutines.delay(80L)
         return svc.stroke(path, holdMs)
     }
 
@@ -975,6 +1004,8 @@ class AccessibilityControlExecutor(
         val b = CoordinateMapper.toScreenPixels(x2, y2, screen)
         val path = Path().apply { moveTo(a.x, a.y); lineTo(b.x, b.y) }
         svc.showTapDot(a.x, a.y)
+        svc.passThroughBubble(700L)
+        kotlinx.coroutines.delay(80L)
         return svc.stroke(path, 300L)
     }
 

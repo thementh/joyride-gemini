@@ -367,7 +367,7 @@ class JoyrideLiveService : Service() {
             }
             if ((heard != null || said != null) && optionOn("Live captions")) {
                 com.example.control.JoyrideAccessibilityService.instance
-                    ?.showCaptions(userCaption.toString(), geminiCaption.toString())
+                    ?.showCaptions(userCaption.toString(), geminiCaption.toString(), lastAction)
             }
             if (content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) modelTurnDone = true
             return
@@ -423,6 +423,11 @@ class JoyrideLiveService : Service() {
                     "result" to JsonPrimitive(if (ok) "ok" else "failed")
                 )
                 detail?.let { result["details"] = JsonPrimitive(it) }
+                lastAction = name.replace('_', ' ') + if (ok) " ✓" else " ✗"
+                if (optionOn("Live captions")) {
+                    com.example.control.JoyrideAccessibilityService.instance
+                        ?.showCaptions(userCaption.toString(), geminiCaption.toString(), lastAction)
+                }
                 val fields = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
                     "name" to JsonPrimitive(name),
                     "response" to JsonObject(result),
@@ -451,6 +456,7 @@ class JoyrideLiveService : Service() {
     }
 
     private val userCaption = StringBuilder()
+    @Volatile private var lastAction = ""
     private val geminiCaption = StringBuilder()
     @Volatile private var userTurnDone = true
     @Volatile private var modelTurnDone = true

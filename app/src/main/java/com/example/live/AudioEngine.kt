@@ -34,6 +34,13 @@ class AudioEngine(
     }
 
     private val playbackLock = Any()
+
+    // Echo guard: while Gemini's voice is playing (plus a short tail), the mic sends silence
+    // so Gemini can't hear itself through the speaker and cut its own sentence off.
+    @Volatile private var playbackEndsAtMs = 0L
+    private val echoTailMs = 350L
+    private var echoCanceler: android.media.audiofx.AcousticEchoCanceler? = null
+    private var noiseSuppressor: android.media.audiofx.NoiseSuppressor? = null
     private val playbackQueue = Channel<ByteArray>(capacity = Channel.UNLIMITED)
 
     private var audioRecord: AudioRecord? = null
@@ -66,6 +73,12 @@ class AudioEngine(
         }
 
         audioRecord = record
+        if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            echoCanceler = android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+        }
+        if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+            noiseSuppressor = android.media.audiofx.NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+        }
         record.startRecording()
 
         captureJob = scope.launch(Dispatchers.IO) {
@@ -93,7 +106,8 @@ class AudioEngine(
                         } else {
                             chunkBuffer.copyOf(offset)
                         }
-                        onAudioChunk(payload)
+                        val speaking = android.os.SystemClock.uptimeMillis() < playbackEndsAtMs + echoTailMs
+                        onAudioChunk(if (speaking) ByteArray(payload.size) else payload)
                     }
                 }
             } catch (e: CancellationException) {
@@ -158,6 +172,9 @@ class AudioEngine(
 
     fun enqueuePcm24k(pcmBytes: ByteArray) {
         if (pcmBytes.isEmpty()) return
+        val durationMs = pcmBytes.size * 1000L / (PLAYBACK_SAMPLE_RATE * 2)
+        val now = android.os.SystemClock.uptimeMillis()
+        playbackEndsAtMs = maxOf(now, playbackEndsAtMs) + durationMs
         playbackQueue.trySend(pcmBytes)
     }
 
@@ -165,6 +182,7 @@ class AudioEngine(
      * Immediately clears queued model audio and flushes AudioTrack when Gemini signals "interrupted".
      */
     fun interruptAndFlush() {
+        playbackEndsAtMs = 0L
         while (playbackQueue.tryReceive().isSuccess) {
             // Drain queued chunks
         }
@@ -183,6 +201,10 @@ class AudioEngine(
     }
 
     fun stopCapture() {
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
         captureJob?.cancel()
         captureJob = null
         audioRecord?.let { record ->
