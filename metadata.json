@@ -1,0 +1,6 @@
+{
+  "name": "Joyride Gemini",
+  "description": "Voice-controlled Android assistant powered by Gemini Live and Firebase AI Logic.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

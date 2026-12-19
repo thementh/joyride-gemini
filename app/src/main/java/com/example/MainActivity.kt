@@ -1,0 +1,153 @@
+package com.example
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.configureAppCheck
+import com.example.live.JoyrideLiveService
+import com.example.ui.JoyrideScreen
+import com.example.ui.JoyrideViewModel
+import com.example.ui.components.JoyrideOverlayLayer
+import com.example.ui.screens.ControlsSetupScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.WelcomeScreen
+import com.example.ui.theme.JoyrideGeminiTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: JoyrideViewModel by viewModels()
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.dismissPermissionNotice()
+            val startIntent = JoyrideLiveService.createStartIntent(
+                context = this,
+                resultCode = result.resultCode,
+                resultData = data,
+            )
+            startForegroundService(startIntent)
+        } else {
+            viewModel.showPermissionNotice(getString(R.string.permission_screen_capture_cancelled))
+        }
+    }
+
+    private val runtimePermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true || hasMicPermission()
+        if (micGranted) {
+            viewModel.dismissPermissionNotice()
+            requestScreenCaptureConsent()
+        } else {
+            viewModel.showPermissionNotice(getString(R.string.permission_mic_required))
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent before any UI or Firebase work.
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
+
+            JoyrideGeminiTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (uiState.currentScreen) {
+                        JoyrideScreen.Welcome -> WelcomeScreen(
+                            onContinue = viewModel::onWelcomeContinue,
+                        )
+
+                        JoyrideScreen.ControlsSetup -> ControlsSetupScreen(
+                            onBack = viewModel::navigateBackFromControls,
+                            onOpenAppInfo = ::openAppInfoSettings,
+                            onContinue = viewModel::onControlsContinue,
+                        )
+
+                        JoyrideScreen.Home -> HomeScreen(
+                            sessionState = sessionState,
+                            permissionNotice = uiState.permissionNotice,
+                            onDismissPermissionNotice = viewModel::dismissPermissionNotice,
+                            onStartRequested = ::beginStartSessionFlow,
+                            onStopRequested = ::stopLiveSession,
+                            onOpenControlsInfo = viewModel::openControlsInfoFromHome,
+                        )
+                    }
+
+                    JoyrideOverlayLayer(
+                        tapDot = sessionState.activeTapDot,
+                        swipeTrail = sessionState.activeSwipeTrail,
+                        caption = sessionState.activeCaption,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun beginStartSessionFlow() {
+        val needed = buildList {
+            if (!hasMicPermission()) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (!hasNotificationPermission()) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            runtimePermissionsLauncher.launch(needed.toTypedArray())
+        } else {
+            requestScreenCaptureConsent()
+        }
+    }
+
+    private fun requestScreenCaptureConsent() {
+        val projectionManager = getSystemService(MediaProjectionManager::class.java)
+        mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+    }
+
+    private fun stopLiveSession() {
+        startService(JoyrideLiveService.createStopIntent(this))
+    }
+
+    private fun openAppInfoSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+        }
+        startActivity(intent)
+    }
+
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun hasNotificationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+}
