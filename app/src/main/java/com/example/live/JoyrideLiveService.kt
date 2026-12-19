@@ -53,6 +53,24 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.atomic.AtomicBoolean
+import android.util.Base64
+import com.example.ai.joyrideToolCallOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "JoyrideLiveService"
 
@@ -201,6 +219,13 @@ class JoyrideLiveService : Service() {
             try {
                 if (SafetyGuard.isDeviceLocked(applicationContext)) {
                     stopSession(reason = "Ended because screen locked")
+                    return@launch
+                }
+
+                // Prefer the user's own Gemini API key (works in builds made outside AI Studio).
+                val directKey = GeminiKeyStore.read(applicationContext)
+                if (directKey != null) {
+                    runDirectSession(directKey, audio, capture)
                     return@launch
                 }
 
@@ -353,6 +378,196 @@ class JoyrideLiveService : Service() {
         }
     }
 
+    // ---------------- Direct Gemini Live (API key) ----------------
+
+    private var directSocket: WebSocket? = null
+
+    private suspend fun runDirectSession(apiKey: String, audio: AudioEngine, capture: ScreenCaptureEngine) {
+        val inbox = Channel<String>(Channel.UNLIMITED)
+        val finished = CompletableDeferred<String?>()
+        val client = OkHttpClient.Builder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(DIRECT_LIVE_URL)
+            .header("x-goog-api-key", apiKey)
+            .build()
+        val socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(buildDirectSetup())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                inbox.trySend(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                inbox.trySend(bytes.utf8())
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                if (reason.contains("API key", ignoreCase = true)) GeminiKeyStore.clear(applicationContext)
+                finished.complete(
+                    if (code == 1000) null
+                    else "Gemini closed the session (" + code + "): " + reason.ifBlank { "no reason given" }
+                )
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val code = response?.code
+                val message = when (code) {
+                    400, 401, 403 -> {
+                        GeminiKeyStore.clear(applicationContext)
+                        "Gemini rejected the API key. Tap Start to enter a new one."
+                    }
+                    429 -> "Gemini quota reached. Try again later."
+                    else -> "Couldn't reach Gemini: " + (t.localizedMessage ?: t.javaClass.simpleName)
+                }
+                Log.e(TAG, "Direct Gemini Live socket failed (" + code + ")", t)
+                finished.complete(message)
+            }
+        })
+        directSocket = socket
+
+        val reader = serviceScope.launch {
+            for (text in inbox) {
+                if (stopping.get()) break
+                try {
+                    handleDirectMessage(socket, text, audio, capture)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Bad Gemini Live message", e)
+                }
+            }
+        }
+
+        try {
+            val error = finished.await()
+            if (!stopping.get()) {
+                if (error != null) failAndStop(error) else stopSession(reason = "Session closed by Gemini")
+            }
+        } finally {
+            reader.cancel()
+            inbox.close()
+            socket.cancel()
+            if (directSocket === socket) directSocket = null
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
+    private suspend fun handleDirectMessage(
+        socket: WebSocket,
+        text: String,
+        audio: AudioEngine,
+        capture: ScreenCaptureEngine,
+    ) {
+        val msg = Json.parseToJsonElement(text).jsonObject
+
+        if (msg.containsKey("setupComplete")) {
+            Log.d(TAG, "Gemini Live (direct) setup complete.")
+            JoyrideSessionStore.updateStatus(SessionStatus.Listening)
+            updateNotification(getString(R.string.notification_text_listening))
+            audio.startPlayback()
+            audio.startCapture { pcmChunk ->
+                sendDirect(socket, realtimeInput("audio", "audio/pcm;rate=" + AudioEngine.CAPTURE_SAMPLE_RATE, pcmChunk))
+            }
+            capture.start { jpegBytes ->
+                sendDirect(socket, realtimeInput("video", "image/jpeg", jpegBytes))
+                JoyrideSessionStore.markFrameSent()
+            }
+            return
+        }
+
+        val content = msg["serverContent"]?.jsonObject
+        if (content != null) {
+            if (content["interrupted"]?.jsonPrimitive?.booleanOrNull == true) {
+                audio.interruptAndFlush()
+            }
+            val parts = content["modelTurn"]?.jsonObject?.get("parts")?.jsonArray ?: JsonArray(emptyList())
+            for (part in parts) {
+                val inline = part.jsonObject["inlineData"]?.jsonObject ?: continue
+                val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val data = inline["data"]?.jsonPrimitive?.contentOrNull ?: continue
+                if (mime.startsWith("audio/")) {
+                    audio.enqueuePcm24k(Base64.decode(data, Base64.DEFAULT))
+                }
+            }
+            return
+        }
+
+        val calls = msg["toolCall"]?.jsonObject?.get("functionCalls")?.jsonArray
+        if (calls != null) {
+            if (calls.isEmpty()) return
+            JoyrideSessionStore.updateStatus(SessionStatus.Working)
+            updateNotification(getString(R.string.notification_text_working))
+
+            val responses = mutableListOf<JsonObject>()
+            var endedByTool = false
+            for (callElement in calls) {
+                val call = callElement.jsonObject
+                val name = call["name"]?.jsonPrimitive?.contentOrNull ?: continue
+                val id = call["id"]?.jsonPrimitive?.contentOrNull
+                val args = call["args"]?.jsonObject ?: JsonObject(emptyMap())
+                val parsed = joyrideToolCallOf(name, args)
+                val ok = controlExecutor.execute(parsed)
+                if (parsed is com.example.ai.JoyrideToolCall.EndSession) endedByTool = true
+                val fields = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+                    "name" to JsonPrimitive(name),
+                    "response" to JsonObject(mapOf("result" to JsonPrimitive(if (ok) "ok" else "failed"))),
+                )
+                if (id != null) fields["id"] = JsonPrimitive(id)
+                responses += JsonObject(fields)
+            }
+            sendDirect(
+                socket,
+                JsonObject(
+                    mapOf("toolResponse" to JsonObject(mapOf("functionResponses" to JsonArray(responses))))
+                ).toString(),
+            )
+            if (!endedByTool && !stopping.get()) {
+                capture.schedulePostActionFrame(ScreenCaptureEngine.POST_ACTION_DELAY_MS)
+                JoyrideSessionStore.updateStatus(SessionStatus.Listening)
+                updateNotification(getString(R.string.notification_text_listening))
+            }
+            return
+        }
+
+        if (msg.containsKey("goAway")) {
+            Log.i(TAG, "Gemini sent goAway; ending live session.")
+            stopSession(reason = "Session ended by server")
+        }
+    }
+
+    private fun sendDirect(socket: WebSocket, json: String) {
+        if (!stopping.get()) socket.send(json)
+    }
+
+    private fun realtimeInput(kind: String, mimeType: String, bytes: ByteArray): String =
+        JsonObject(
+            mapOf(
+                "realtimeInput" to JsonObject(
+                    mapOf(
+                        kind to JsonObject(
+                            mapOf(
+                                "mimeType" to JsonPrimitive(mimeType),
+                                "data" to JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP)),
+                            )
+                        )
+                    )
+                )
+            )
+        ).toString()
+
+    private fun buildDirectSetup(): String =
+        "{\"setup\":{\"model\":\"models/" + JoyrideAiSpec.LIVE_MODEL_NAME + "\"," +
+            "\"generationConfig\":{\"responseModalities\":[\"AUDIO\"]}," +
+            "\"systemInstruction\":{\"parts\":[{\"text\":" + JsonPrimitive(JoyrideAiSpec.SYSTEM_INSTRUCTION).toString() + "}]}," +
+            "\"tools\":[" + DIRECT_TOOLS_JSON + "]," +
+            "\"contextWindowCompression\":{\"slidingWindow\":{}}}}"
+
     private fun startAutoEndCountdown() {
         timeoutJob?.cancel()
         timeoutJob = serviceScope.launch {
@@ -391,6 +606,8 @@ class JoyrideLiveService : Service() {
     }
 
     private fun cleanupResources() {
+        directSocket?.cancel()
+        directSocket = null
         timeoutJob?.cancel()
         timeoutJob = null
         sessionJob?.cancel()
@@ -489,5 +706,68 @@ class JoyrideLiveService : Service() {
         cleanupResources()
         serviceScope.cancel()
         super.onDestroy()
+    }
+}
+
+private const val DIRECT_LIVE_URL =
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
+{"name":"tap","description":"Tap a point on the screen. Coordinates are 0-1000 relative to the latest screenshot.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER","description":"0 (left) to 1000 (right)"},"y":{"type":"INTEGER","description":"0 (top) to 1000 (bottom)"}},"required":["x","y"]}},
+{"name":"long_press","description":"Long-press a point on the screen for 600 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER"},"y":{"type":"INTEGER"}},"required":["x","y"]}},
+{"name":"swipe","description":"Swipe from (x1, y1) to (x2, y2) over 300 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x1":{"type":"INTEGER"},"y1":{"type":"INTEGER"},"x2":{"type":"INTEGER"},"y2":{"type":"INTEGER"}},"required":["x1","y1","x2","y2"]}},
+{"name":"scroll","description":"Scroll the screen. 'down' reveals content below.","parameters":{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["up","down","left","right"]}},"required":["direction"]}},
+{"name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
+{"name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"name":"end_session","description":"End the session when the user is done."}
+]}"""
+
+/** The user's own Google AI Studio API key, encrypted with an AndroidKeyStore AES key. */
+object GeminiKeyStore {
+    private const val PREFS = "joyride_gemini_key"
+    private const val ALIAS = "joyride-gemini-api-key"
+
+    private fun secret(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? javax.crypto.SecretKey)?.let { return it }
+        val generator = javax.crypto.KeyGenerator.getInstance(
+            android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
+        )
+        generator.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun save(context: Context, key: String) {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secret())
+        val data = cipher.iv + cipher.doFinal(key.trim().toByteArray(Charsets.UTF_8))
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("key", Base64.encodeToString(data, Base64.NO_WRAP)).apply()
+    }
+
+    fun read(context: Context): String? {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("key", null) ?: return null
+        return try {
+            val data = Base64.decode(stored, Base64.NO_WRAP)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secret(), javax.crypto.spec.GCMParameterSpec(128, data, 0, 12))
+            String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8).takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("key").apply()
     }
 }

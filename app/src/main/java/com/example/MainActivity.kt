@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.configureAppCheck
+import com.example.live.GeminiKeyStore
 import com.example.live.JoyrideLiveService
 import com.example.ui.JoyrideScreen
 import com.example.ui.JoyrideViewModel
@@ -112,6 +113,46 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginStartSessionFlow() {
+        if (GeminiKeyStore.read(this) == null) {
+            askForApiKey()
+            return
+        }
+        continueStartSessionFlow()
+    }
+
+    /** Asks for the user's own Gemini API key (from aistudio.google.com/apikey) on first Start. */
+    private fun askForApiKey() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val input = android.widget.EditText(this).apply {
+            hint = "Paste your Gemini API key"
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val box = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Gemini API key")
+            .setMessage(
+                "Joyride talks to Gemini with your own free key from Google AI Studio. " +
+                    "It is stored encrypted on this phone only."
+            )
+            .setView(box)
+            .setNeutralButton("Get a key") { _, _ ->
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+            }
+            .setNegativeButton("Skip") { _, _ -> continueStartSessionFlow() }
+            .setPositiveButton("Save & start") { _, _ ->
+                val key = input.text.toString().trim()
+                if (key.isNotEmpty()) GeminiKeyStore.save(this, key)
+                continueStartSessionFlow()
+            }
+            .show()
+    }
+
+    private fun continueStartSessionFlow() {
         val needed = buildList {
             if (!hasMicPermission()) {
                 add(Manifest.permission.RECORD_AUDIO)

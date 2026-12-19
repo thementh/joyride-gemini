@@ -4,6 +4,7 @@ import com.google.firebase.ai.type.FunctionCallPart
 import com.google.firebase.ai.type.FunctionDeclaration
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.Tool
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -134,7 +135,10 @@ enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
 enum class KeyAction { BACK, HOME, RECENTS, ENTER }
 
-fun FunctionCallPart.toJoyrideToolCall(): JoyrideToolCall {
+fun FunctionCallPart.toJoyrideToolCall(): JoyrideToolCall = joyrideToolCallOf(name, args)
+
+/** Shared parser, also used by the direct (API key) Gemini Live connection. */
+fun joyrideToolCallOf(name: String, args: Map<String, JsonElement>): JoyrideToolCall {
     fun numberArg(key: String): Float? {
         val primitive = args[key] as? JsonPrimitive ?: return null
         return primitive.doubleOrNull?.toFloat() ?: primitive.intOrNull?.toFloat()

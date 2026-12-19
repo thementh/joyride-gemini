@@ -87,6 +87,8 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
+  // Direct Gemini Live WebSocket (used when the user saves their own API key)
+  implementation(libs.okhttp)
   // ActivityResult APIs need Fragment 1.3.0+ (lintVitalRelease check for release/Play builds)
   implementation("androidx.fragment:fragment-ktx:1.8.9")
   // implementation(libs.androidx.camera.camera2)
