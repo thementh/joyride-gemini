@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ai.configureAppCheck
 import com.example.live.GeminiKeyStore
 import com.example.live.JoyrideLiveService
 import com.example.ui.JoyrideScreen
@@ -66,9 +65,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // STEP 1: Configure Firebase App Check with launch intent before any UI or Firebase work.
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -143,7 +139,7 @@ class MainActivity : ComponentActivity() {
             .setNeutralButton("Get a key") { _, _ ->
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
             }
-            .setNegativeButton("Skip") { _, _ -> continueStartSessionFlow() }
+            .setNegativeButton("Cancel", null)
             .setPositiveButton("Save & start") { _, _ ->
                 val key = input.text.toString().trim()
                 if (key.isNotEmpty()) GeminiKeyStore.save(this, key)

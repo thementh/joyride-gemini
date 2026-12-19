@@ -15,7 +15,7 @@
     <string name="welcome_title">Meet Joyride Gemini</string>
     <string name="welcome_subtitle">Speak naturally to navigate and interact while Google Gemini sees your screen in real time.</string>
     <string name="welcome_disclosure_title">Screen &amp; Microphone Sharing</string>
-    <string name="welcome_disclosure_body">While a session is active, Joyride shares periodic screenshots (~1 per second) and live microphone audio with Google Gemini via Firebase AI Logic. You can stop sharing at any moment from the app or notification.</string>
+    <string name="welcome_disclosure_body">While a session is active, Joyride shares periodic screenshots (~1 per second) and live microphone audio with Google Gemini using your own API key. You can stop sharing at any moment from the app or notification.</string>
     <string name="welcome_safety_title">Built-In Safety Guardrails</string>
     <string name="welcome_safety_body">Password fields are always blocked, restricted system screens cannot be controlled, and sessions end automatically after 10 minutes or when your phone locks.</string>
     <string name="welcome_continue_cta">Continue</string>
@@ -24,8 +24,8 @@
     <string name="controls_eyebrow">STEP 2 OF 2</string>
     <string name="controls_title">Joyride Controls</string>
     <string name="controls_subtitle">Review how Gemini executes voice actions safely inside your app.</string>
-    <string name="controls_mode_badge">Creator Program Compliant Mode</string>
-    <string name="controls_mode_body">To stay eligible for Google Play Creator Program distribution, Joyride Controls runs strictly inside this app\'s Compose hierarchy rather than registering a system AccessibilityService.</string>
+    <string name="controls_mode_badge">System-wide phone control</string>
+    <string name="controls_mode_body">Joyride Controls is an Accessibility service that lets Gemini tap, swipe and type in other apps during a voice session. It never types into password fields and is blocked on the lock screen and permission screens.</string>
     <string name="controls_tools_heading">Available Gemini Tools</string>
     <string name="controls_tools_summary">tap · long_press · swipe · scroll · type_text · press_key · show_label · end_session</string>
     <string name="controls_sideload_note_title">Note on Sideloaded Accessibility Builds</string>

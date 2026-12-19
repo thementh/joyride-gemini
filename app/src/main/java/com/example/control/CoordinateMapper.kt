@@ -14,7 +14,7 @@ object CoordinateMapper {
 
     fun currentScreenDimensions(context: Context): ScreenDimensions {
         val windowManager = context.getSystemService(WindowManager::class.java)
-        val bounds = windowManager.currentWindowMetrics.bounds
+        val bounds = windowManager.maximumWindowMetrics.bounds // full display incl. system bars, same as the screenshot
         return ScreenDimensions(
             widthPx = bounds.width().coerceAtLeast(1),
             heightPx = bounds.height().coerceAtLeast(1),

@@ -17,7 +17,6 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.JoyrideAiSpec
-import com.example.ai.toJoyrideToolCall
 import com.example.control.AccessibilityControlExecutor
 import com.example.control.InAppControlExecutor
 import com.example.control.JoyrideSessionSnapshot
@@ -25,20 +24,6 @@ import com.example.control.JoyrideSessionStore
 import com.example.control.PhoneControlExecutor
 import com.example.control.SafetyGuard
 import com.example.control.SessionStatus
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.FunctionResponsePart
-import com.google.firebase.ai.type.InlineData
-import com.google.firebase.ai.type.InlineDataPart
-import com.google.firebase.ai.type.LiveServerContent
-import com.google.firebase.ai.type.LiveServerGoAway
-import com.google.firebase.ai.type.LiveServerSetupComplete
-import com.google.firebase.ai.type.LiveServerToolCall
-import com.google.firebase.ai.type.LiveSession
-import com.google.firebase.ai.type.PublicPreviewAPI
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.liveGenerationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +59,6 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "JoyrideLiveService"
 
-@OptIn(PublicPreviewAPI::class)
 class JoyrideLiveService : Service() {
 
     companion object {
@@ -107,7 +91,6 @@ class JoyrideLiveService : Service() {
     private val sendMutex = Mutex()
     private val stopping = AtomicBoolean(false)
 
-    private var liveSession: LiveSession? = null
     private var audioEngine: AudioEngine? = null
     private var screenCaptureEngine: ScreenCaptureEngine? = null
     private var sessionJob: Job? = null
@@ -222,158 +205,17 @@ class JoyrideLiveService : Service() {
                     return@launch
                 }
 
-                // Prefer the user's own Gemini API key (works in builds made outside AI Studio).
                 val directKey = GeminiKeyStore.read(applicationContext)
-                if (directKey != null) {
-                    runDirectSession(directKey, audio, capture)
+                if (directKey == null) {
+                    failAndStop("Add your Gemini API key first: tap Start and paste it.")
                     return@launch
                 }
-
-                val liveModel = Firebase.ai.liveModel(
-                    modelName = JoyrideAiSpec.LIVE_MODEL_NAME,
-                    generationConfig = liveGenerationConfig {
-                        responseModality = ResponseModality.AUDIO
-                    },
-                    systemInstruction = content {
-                        text(JoyrideAiSpec.SYSTEM_INSTRUCTION)
-                    },
-                    tools = JoyrideAiSpec.buildTools(),
-                )
-
-                val session = liveModel.connect()
-                liveSession = session
-
-                JoyrideSessionStore.updateStatus(SessionStatus.Listening)
-                updateNotification(getString(R.string.notification_text_listening))
-
-                audio.startPlayback()
-                audio.startCapture { pcmChunk ->
-                    sendAudioChunk(session, pcmChunk)
-                }
-
-                capture.start { jpegBytes ->
-                    sendVideoFrame(session, jpegBytes)
-                }
-
-                session.receive().collect { message ->
-                    if (!isActive || stopping.get()) return@collect
-                    handleServerMessage(session, message)
-                }
-
-                if (!stopping.get()) {
-                    stopSession(reason = "Session closed by Gemini")
-                }
+                runDirectSession(directKey, audio, capture)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Gemini Live session failed", e)
                 failAndStop(e.localizedMessage ?: "Gemini Live connection error.")
-            }
-        }
-    }
-
-    private suspend fun sendAudioChunk(session: LiveSession, pcmBytes: ByteArray) {
-        if (stopping.get()) return
-        try {
-            sendMutex.withLock {
-                session.sendAudioRealtime(
-                    InlineData(
-                        data = pcmBytes,
-                        mimeType = "audio/pcm;rate=${AudioEngine.CAPTURE_SAMPLE_RATE}",
-                    )
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Audio chunk send failed", e)
-        }
-    }
-
-    private suspend fun sendVideoFrame(session: LiveSession, jpegBytes: ByteArray) {
-        if (stopping.get()) return
-        try {
-            sendMutex.withLock {
-                session.sendVideoRealtime(
-                    InlineData(
-                        data = jpegBytes,
-                        mimeType = "image/jpeg",
-                    )
-                )
-            }
-            JoyrideSessionStore.markFrameSent()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Screenshot frame send failed", e)
-        }
-    }
-
-    private suspend fun handleServerMessage(session: LiveSession, message: Any) {
-        when (message) {
-            is LiveServerSetupComplete -> {
-                Log.d(TAG, "Gemini Live setup complete.")
-            }
-
-            is LiveServerContent -> {
-                if (message.interrupted) {
-                    Log.d(TAG, "Gemini signaled interrupted; clearing and flushing AudioTrack.")
-                    audioEngine?.interruptAndFlush()
-                }
-                val parts = message.content?.parts.orEmpty()
-                for (part in parts) {
-                    if (part is InlineDataPart && part.mimeType.startsWith("audio/")) {
-                        audioEngine?.enqueuePcm24k(part.inlineData)
-                    }
-                }
-            }
-
-            is LiveServerToolCall -> {
-                val calls = message.functionCalls
-                if (calls.isEmpty()) return
-
-                JoyrideSessionStore.updateStatus(SessionStatus.Working)
-                updateNotification(getString(R.string.notification_text_working))
-
-                val responses = mutableListOf<FunctionResponsePart>()
-                var endedByTool = false
-
-                for (call in calls) {
-                    val parsed = call.toJoyrideToolCall()
-                    val ok = controlExecutor.execute(parsed)
-                    if (parsed is com.example.ai.JoyrideToolCall.EndSession) {
-                        endedByTool = true
-                    }
-                    responses += FunctionResponsePart(
-                        name = call.name,
-                        response = JsonObject(
-                            mapOf("result" to JsonPrimitive(if (ok) "ok" else "failed"))
-                        ),
-                        id = call.id,
-                    )
-                }
-
-                try {
-                    sendMutex.withLock {
-                        session.sendFunctionResponse(responses)
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed sending function response", e)
-                }
-
-                if (!endedByTool && !stopping.get()) {
-                    // Send a fresh screenshot 400 ms after every action.
-                    screenCaptureEngine?.schedulePostActionFrame(
-                        ScreenCaptureEngine.POST_ACTION_DELAY_MS
-                    )
-                    JoyrideSessionStore.updateStatus(SessionStatus.Listening)
-                    updateNotification(getString(R.string.notification_text_listening))
-                }
-            }
-
-            is LiveServerGoAway -> {
-                Log.i(TAG, "Server sent GoAway; ending live session.")
-                stopSession(reason = "Session ended by server")
             }
         }
     }
@@ -511,12 +353,46 @@ class JoyrideLiveService : Service() {
                 val name = call["name"]?.jsonPrimitive?.contentOrNull ?: continue
                 val id = call["id"]?.jsonPrimitive?.contentOrNull
                 val args = call["args"]?.jsonObject ?: JsonObject(emptyMap())
-                val parsed = joyrideToolCallOf(name, args)
-                val ok = controlExecutor.execute(parsed)
-                if (parsed is com.example.ai.JoyrideToolCall.EndSession) endedByTool = true
+                val controls = com.example.control.JoyrideAccessibilityService.instance
+                var detail: String? = null
+                val ok: Boolean = when (name) {
+                    "read_screen" -> {
+                        if (controls == null) {
+                            detail = "Joyride Controls is off; use tap(x, y) from the screenshot."
+                            false
+                        } else {
+                            detail = controls.formatElements(controls.readScreen())
+                            true
+                        }
+                    }
+                    "tap_element", "long_press_element" -> {
+                        val wanted = args["id"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.toInt()
+                        val element = controls?.lastElements?.firstOrNull { it.id == wanted }
+                        if (element == null) {
+                            detail = "Unknown element id; call read_screen again."
+                            false
+                        } else {
+                            val x = element.x.toFloat()
+                            val y = element.y.toFloat()
+                            controlExecutor.execute(
+                                if (name == "tap_element") com.example.ai.JoyrideToolCall.Tap(x, y)
+                                else com.example.ai.JoyrideToolCall.LongPress(x, y)
+                            )
+                        }
+                    }
+                    else -> {
+                        val parsed = joyrideToolCallOf(name, args)
+                        if (parsed is com.example.ai.JoyrideToolCall.EndSession) endedByTool = true
+                        controlExecutor.execute(parsed)
+                    }
+                }
+                val result = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
+                    "result" to JsonPrimitive(if (ok) "ok" else "failed")
+                )
+                detail?.let { result["details"] = JsonPrimitive(it) }
                 val fields = mutableMapOf<String, kotlinx.serialization.json.JsonElement>(
                     "name" to JsonPrimitive(name),
-                    "response" to JsonObject(mapOf("result" to JsonPrimitive(if (ok) "ok" else "failed"))),
+                    "response" to JsonObject(result),
                 )
                 if (id != null) fields["id"] = JsonPrimitive(id)
                 responses += JsonObject(fields)
@@ -621,17 +497,6 @@ class JoyrideLiveService : Service() {
         audioEngine?.release()
         audioEngine = null
 
-        val sessionToClose = liveSession
-        liveSession = null
-        if (sessionToClose != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    sessionToClose.close()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Error closing LiveSession", e)
-                }
-            }
-        }
         JoyrideSessionStore.resetSessionOverlays()
     }
 
@@ -720,7 +585,10 @@ private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
 {"name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
 {"name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
 {"name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
-{"name":"end_session","description":"End the session when the user is done."}
+{"name":"end_session","description":"End the session when the user is done."},
+{"name":"read_screen","description":"List the visible buttons, text and input fields with ids and exact 0-1000 center coordinates. Call this before tapping."},
+{"name":"tap_element","description":"Tap a UI element by its id from the latest read_screen result. More accurate than tap(x, y).","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}},
+{"name":"long_press_element","description":"Long-press a UI element by its id from the latest read_screen result.","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}}
 ]}"""
 
 /** The user's own Google AI Studio API key, encrypted with an AndroidKeyStore AES key. */

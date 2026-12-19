@@ -388,7 +388,7 @@ private fun StartStopConsole(
         is SessionStatus.Ended -> status.reason
         is SessionStatus.Listening -> "Streaming 16 kHz mic & 1 fps screen"
         is SessionStatus.Working -> "Executing Gemini tool call…"
-        is SessionStatus.Connecting -> "Opening Firebase AI Logic Live session…"
+        is SessionStatus.Connecting -> "Connecting to Gemini Live…"
         else -> "Tap Start to share screen & microphone"
     }
 

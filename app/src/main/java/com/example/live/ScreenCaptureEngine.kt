@@ -36,8 +36,8 @@ class ScreenCaptureEngine(
     private val onProjectionStopped: () -> Unit,
 ) {
     companion object {
-        const val SHORT_EDGE_PX = 540
-        const val JPEG_QUALITY = 70
+        const val SHORT_EDGE_PX = 768
+        const val JPEG_QUALITY = 80
         const val PERIODIC_INTERVAL_MS = 1_000L
         const val POST_ACTION_DELAY_MS = 400L
     }

@@ -341,6 +341,122 @@ class JoyrideAccessibilityService : AccessibilityService() {
         if (!accepted && cont.isActive) cont.resume(false)
     }
 
+    private val overlayHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Debug dot drawn over any app at the exact pixel a gesture is dispatched to. */
+    fun showTapDot(px: Float, py: Float) {
+        overlayHandler.post {
+            try {
+                val wm = getSystemService(WindowManager::class.java)
+                val density = resources.displayMetrics.density
+                val size = (30 * density).toInt()
+                val dot = object : android.view.View(this) {
+                    private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0xCC2F7BFF.toInt()
+                    }
+                    private val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = 2.5f * density
+                        color = android.graphics.Color.WHITE
+                    }
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        val r = width / 2f
+                        canvas.drawCircle(r, r, r * 0.42f, fill)
+                        canvas.drawCircle(r, r, r - ring.strokeWidth, ring)
+                    }
+                }
+                val lp = WindowManager.LayoutParams(
+                    size,
+                    size,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                    x = (px - size / 2f).toInt()
+                    y = (py - size / 2f).toInt()
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+                wm.addView(dot, lp)
+                // Gone before the post-action screenshot (sent ~400 ms after the action).
+                overlayHandler.postDelayed({ runCatching { wm.removeView(dot) } }, 330L)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    data class ScreenElement(val id: Int, val role: String, val label: String, val x: Int, val y: Int)
+
+    @Volatile var lastElements: List<ScreenElement> = emptyList()
+        private set
+
+    /** Visible buttons, text and fields with exact 0-1000 centers (same space as the screenshot). */
+    fun readScreen(max: Int = 90): List<ScreenElement> {
+        val screen = screen()
+        val out = mutableListOf<ScreenElement>()
+        val roots = windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
+        for (root in roots) collect(root, screen, out, max, 0)
+        lastElements = out
+        return out
+    }
+
+    private fun collect(node: AccessibilityNodeInfo, screen: ScreenDimensions, out: MutableList<ScreenElement>, max: Int, depth: Int) {
+        if (out.size >= max || depth > 40 || !node.isVisibleToUser) return
+        val r = android.graphics.Rect()
+        node.getBoundsInScreen(r)
+        r.intersect(0, 0, screen.widthPx, screen.heightPx)
+        val actionable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+        val ownText = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        if (r.width() > 2 && r.height() > 2 && (actionable || ownText != null)) {
+            val label = when {
+                node.isPassword -> "[password field]"
+                ownText != null -> ownText
+                actionable -> childText(node, 0) ?: node.hintText?.toString()
+                    ?: node.viewIdResourceName?.substringAfter('/') ?: ""
+                else -> ""
+            }.replace('\n', ' ').take(60)
+            val role = when {
+                node.isEditable -> "input"
+                node.isCheckable -> if (node.isChecked) "toggle:on" else "toggle:off"
+                actionable -> "button"
+                else -> "text"
+            }
+            if (label.isNotEmpty() || actionable) {
+                out += ScreenElement(
+                    id = out.size + 1,
+                    role = role,
+                    label = label,
+                    x = (r.exactCenterX() / screen.widthPx * 1000f).toInt().coerceIn(0, 1000),
+                    y = (r.exactCenterY() / screen.heightPx * 1000f).toInt().coerceIn(0, 1000),
+                )
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collect(child, screen, out, max, depth + 1)
+        }
+    }
+
+    private fun childText(node: AccessibilityNodeInfo, depth: Int): String? {
+        if (depth > 3) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val t = child.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: child.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: childText(child, depth + 1)
+            if (t != null) return t
+        }
+        return null
+    }
+
+    fun formatElements(list: List<ScreenElement>): String =
+        if (list.isEmpty()) "No elements found; use tap(x, y) from the screenshot."
+        else list.joinToString("\n") { e -> e.id.toString() + " | " + e.role + " | " + e.label + " | (" + e.x + ", " + e.y + ")" }
+
     fun focusedEditable(): AccessibilityNodeInfo? =
         findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
 }
@@ -406,6 +522,7 @@ class AccessibilityControlExecutor(
     private suspend fun tap(svc: JoyrideAccessibilityService, x: Float, y: Float, screen: ScreenDimensions, holdMs: Long): Boolean {
         val p = CoordinateMapper.toScreenPixels(x, y, screen)
         val path = Path().apply { moveTo(p.x, p.y) }
+        svc.showTapDot(p.x, p.y)
         return svc.stroke(path, holdMs)
     }
 
@@ -413,6 +530,7 @@ class AccessibilityControlExecutor(
         val a = CoordinateMapper.toScreenPixels(x1, y1, screen)
         val b = CoordinateMapper.toScreenPixels(x2, y2, screen)
         val path = Path().apply { moveTo(a.x, a.y); lineTo(b.x, b.y) }
+        svc.showTapDot(a.x, a.y)
         return svc.stroke(path, 300L)
     }
 

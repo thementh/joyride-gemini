@@ -1,9 +1,5 @@
 package com.example.ai
 
-import com.google.firebase.ai.type.FunctionCallPart
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.Tool
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -14,83 +10,15 @@ object JoyrideAiSpec {
 
     const val SYSTEM_INSTRUCTION =
         "You are Joyride, a voice assistant that operates the user's Android phone. " +
-            "You get a screenshot about once per second. Use the tools to act; " +
-            "coordinates are 0-1000 on the latest screenshot. Do one action, then check " +
-            "the next screenshot before the next. Keep spoken replies short. Before " +
-            "buying anything, sending a message, posting, deleting data or changing " +
-            "settings, say what you're about to do and wait for the user to say yes. " +
-            "Never enter passwords or payment details. Call end_session when the user is done."
-
-    fun buildTools(): List<Tool> {
-        val declarations = listOf(
-            FunctionDeclaration(
-                name = "tap",
-                description = "Tap a point on the screen using 0-1000 coordinates relative to the latest screenshot.",
-                parameters = mapOf(
-                    "x" to Schema.integer("Horizontal coordinate from 0 (left) to 1000 (right)"),
-                    "y" to Schema.integer("Vertical coordinate from 0 (top) to 1000 (bottom)"),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "long_press",
-                description = "Long-press a point on the screen for 600 ms using 0-1000 coordinates.",
-                parameters = mapOf(
-                    "x" to Schema.integer("Horizontal coordinate from 0 to 1000"),
-                    "y" to Schema.integer("Vertical coordinate from 0 to 1000"),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "swipe",
-                description = "Swipe from (x1, y1) to (x2, y2) over 300 ms using 0-1000 coordinates.",
-                parameters = mapOf(
-                    "x1" to Schema.integer("Start X coordinate from 0 to 1000"),
-                    "y1" to Schema.integer("Start Y coordinate from 0 to 1000"),
-                    "x2" to Schema.integer("End X coordinate from 0 to 1000"),
-                    "y2" to Schema.integer("End Y coordinate from 0 to 1000"),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "scroll",
-                description = "Scroll the screen in a direction. 'down' swipes upward to reveal content below.",
-                parameters = mapOf(
-                    "direction" to Schema.enumeration(
-                        values = listOf("up", "down", "left", "right"),
-                        description = "Scroll direction: up, down, left, or right"
-                    ),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "type_text",
-                description = "Append text into the currently focused editable field. Never use for passwords.",
-                parameters = mapOf(
-                    "text" to Schema.string("Text to append to the focused input field"),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "press_key",
-                description = "Trigger a navigation or keyboard key action: back, home, recents, or enter.",
-                parameters = mapOf(
-                    "key" to Schema.enumeration(
-                        values = listOf("back", "home", "recents", "enter"),
-                        description = "Key action to perform"
-                    ),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "show_label",
-                description = "Display a small floating caption overlay on screen for 5 seconds.",
-                parameters = mapOf(
-                    "text" to Schema.string("Short status or caption message to display"),
-                ),
-            ),
-            FunctionDeclaration(
-                name = "end_session",
-                description = "End the Joyride voice session and stop screen and microphone sharing.",
-                parameters = emptyMap(),
-            ),
-        )
-        return listOf(Tool.functionDeclarations(declarations))
-    }
+            "You get a screenshot about once per second. To act on the screen, first call read_screen " +
+            "to get the exact list of buttons, text and input fields with ids and coordinates, then use " +
+            "tap_element with the matching id. Only use tap(x, y) with 0-1000 coordinates when the target " +
+            "is not in that list, for example inside an image, map, video or game. After each action, " +
+            "check the next screenshot or call read_screen again before the next action, because the " +
+            "screen and the ids change. Use type_text only after tapping a text field. Keep spoken replies " +
+            "short. Before buying anything, sending a message, posting, deleting data or changing " +
+            "settings, say what you're about to do and wait for the user to say yes. Never enter " +
+            "passwords or payment details. Call end_session when the user is done."
 }
 
 sealed interface JoyrideToolCall {
@@ -134,8 +62,6 @@ sealed interface JoyrideToolCall {
 enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
 enum class KeyAction { BACK, HOME, RECENTS, ENTER }
-
-fun FunctionCallPart.toJoyrideToolCall(): JoyrideToolCall = joyrideToolCallOf(name, args)
 
 /** Shared parser, also used by the direct (API key) Gemini Live connection. */
 fun joyrideToolCallOf(name: String, args: Map<String, JsonElement>): JoyrideToolCall {
