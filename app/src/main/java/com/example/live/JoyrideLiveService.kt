@@ -647,17 +647,17 @@ private const val DIRECT_LIVE_URL =
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
 private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
-{"name":"tap","description":"Tap a point on the screen. Coordinates are 0-1000 relative to the latest screenshot.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER","description":"0 (left) to 1000 (right)"},"y":{"type":"INTEGER","description":"0 (top) to 1000 (bottom)"}},"required":["x","y"]}},
-{"name":"long_press","description":"Long-press a point on the screen for 600 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER"},"y":{"type":"INTEGER"}},"required":["x","y"]}},
-{"name":"swipe","description":"Swipe from (x1, y1) to (x2, y2) over 300 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x1":{"type":"INTEGER"},"y1":{"type":"INTEGER"},"x2":{"type":"INTEGER"},"y2":{"type":"INTEGER"}},"required":["x1","y1","x2","y2"]}},
-{"name":"scroll","description":"Scroll the screen. 'down' reveals content below.","parameters":{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["up","down","left","right"]}},"required":["direction"]}},
-{"name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
-{"name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
-{"name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
-{"name":"end_session","description":"End the session when the user is done."},
-{"name":"read_screen","description":"List the visible buttons, text and input fields with ids and exact 0-1000 center coordinates. Call this before tapping."},
-{"name":"tap_element","description":"Tap a UI element by its id from the latest read_screen result. More accurate than tap(x, y).","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}},
-{"name":"long_press_element","description":"Long-press a UI element by its id from the latest read_screen result.","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}}
+{"behavior":"BLOCKING","name":"tap","description":"Tap a point on the screen. Coordinates are 0-1000 relative to the latest screenshot.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER","description":"0 (left) to 1000 (right)"},"y":{"type":"INTEGER","description":"0 (top) to 1000 (bottom)"}},"required":["x","y"]}},
+{"behavior":"BLOCKING","name":"long_press","description":"Long-press a point on the screen for 600 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER"},"y":{"type":"INTEGER"}},"required":["x","y"]}},
+{"behavior":"BLOCKING","name":"swipe","description":"Swipe from (x1, y1) to (x2, y2) over 300 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x1":{"type":"INTEGER"},"y1":{"type":"INTEGER"},"x2":{"type":"INTEGER"},"y2":{"type":"INTEGER"}},"required":["x1","y1","x2","y2"]}},
+{"behavior":"BLOCKING","name":"scroll","description":"Scroll the screen. 'down' reveals content below.","parameters":{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["up","down","left","right"]}},"required":["direction"]}},
+{"behavior":"BLOCKING","name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"behavior":"BLOCKING","name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
+{"behavior":"BLOCKING","name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"behavior":"BLOCKING","name":"end_session","description":"End the session when the user is done."},
+{"behavior":"BLOCKING","name":"read_screen","description":"List the visible buttons, text and input fields with ids and exact 0-1000 center coordinates. Call this before tapping."},
+{"behavior":"BLOCKING","name":"tap_element","description":"Tap a UI element by its id from the latest read_screen result. More accurate than tap(x, y).","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}},
+{"behavior":"BLOCKING","name":"long_press_element","description":"Long-press a UI element by its id from the latest read_screen result.","parameters":{"type":"OBJECT","properties":{"id":{"type":"INTEGER"}},"required":["id"]}}
 ]}"""
 
 /** The user's own Google AI Studio API key, encrypted with an AndroidKeyStore AES key. */

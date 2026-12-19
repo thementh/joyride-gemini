@@ -6,7 +6,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 
 object JoyrideAiSpec {
-    const val LIVE_MODEL_NAME = "gemini-3.1-flash-live-preview"
+    const val LIVE_MODEL_NAME = "gemini-3.8-live"
 
     const val SYSTEM_INSTRUCTION =
         "You are Joyride, a voice assistant that operates the user's Android phone. " +
