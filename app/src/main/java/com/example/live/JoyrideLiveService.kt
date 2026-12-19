@@ -414,6 +414,8 @@ class JoyrideLiveService : Service() {
                         } else {
                             val x = element.x.toFloat()
                             val y = element.y.toFloat()
+                            lastTapX = element.x
+                            lastTapY = element.y
                             controlExecutor.execute(
                                 if (name == "tap_element") com.example.ai.JoyrideToolCall.Tap(x, y)
                                 else com.example.ai.JoyrideToolCall.LongPress(x, y)
@@ -421,6 +423,10 @@ class JoyrideLiveService : Service() {
                         }
                     }
                     else -> {
+                        if (name == "tap" || name == "long_press") {
+                            lastTapX = args["x"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.toInt() ?: -9999
+                            lastTapY = args["y"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.toInt() ?: -9999
+                        }
                         val parsed = joyrideToolCallOf(name, args)
                         if (parsed is com.example.ai.JoyrideToolCall.EndSession) endedByTool = true
                         controlExecutor.execute(parsed)
@@ -451,6 +457,16 @@ class JoyrideLiveService : Service() {
                 // so Gemini always sees what its action did (e.g. a green target circle) before its next step.
                 kotlinx.coroutines.delay(ScreenCaptureEngine.POST_ACTION_DELAY_MS)
                 capture.captureNow()
+                // Hand Gemini the exact positions of bright green markers (e.g. a game's move targets).
+                val note = highlightNote()
+                if (note != null && responses.isNotEmpty()) {
+                    val last = responses.removeAt(responses.size - 1)
+                    val resp = (last["response"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+                    resp["markers"] = JsonPrimitive(note)
+                    val updated = last.toMutableMap()
+                    updated["response"] = JsonObject(resp)
+                    responses += JsonObject(updated)
+                }
             }
             sendDirect(
                 socket,
@@ -472,6 +488,19 @@ class JoyrideLiveService : Service() {
     }
 
     private val userCaption = StringBuilder()
+    @Volatile private var lastTapX = -9999
+    @Volatile private var lastTapY = -9999
+
+    private fun highlightNote(): String? {
+        val controls = com.example.control.JoyrideAccessibilityService.instance ?: return null
+        val marks = controls.lastHighlights.filter {
+            kotlin.math.hypot((it[0] - lastTapX).toDouble(), (it[1] - lastTapY).toDouble()) > 70.0
+        }
+        if (marks.isEmpty()) return null
+        return "Bright green markers on screen now (0-1000 coordinates): " +
+            marks.joinToString(", ") { "(" + it[0] + ", " + it[1] + ")" } +
+            ". If you just selected a piece or item, these are the places it can go: tap one of these exact points to finish the move."
+    }
     @Volatile private var lastAction = ""
     private val geminiCaption = StringBuilder()
     @Volatile private var userTurnDone = true

@@ -457,6 +457,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                                 null
                             } else {
                                 val scaled = android.graphics.Bitmap.createScaledBitmap(soft, width, height, true)
+                                lastHighlights = runCatching { findHighlights(scaled) }.getOrDefault(emptyList())
                                 val out = java.io.ByteArrayOutputStream()
                                 val sent = if (precisionGridOn()) drawPrecisionGrid(scaled) else scaled
                                 sent.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
@@ -479,6 +480,81 @@ class JoyrideAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             if (cont.isActive) cont.resume(null)
         }
+    }
+
+    /** Bright green markers found in the latest screenshot, as [x, y] centers in 0-1000. */
+    @Volatile var lastHighlights: List<IntArray> = emptyList()
+        private set
+
+    /**
+     * Finds bright lime/green markers, such as the move-target circles a game shows after you select a
+     * piece. Works on a coarse grid of pixels and groups nearby hits into blobs.
+     */
+    private fun findHighlights(bmp: android.graphics.Bitmap): List<IntArray> {
+        val step = 4
+        val w = bmp.width
+        val h = bmp.height
+        val gw = w / step
+        val gh = h / step
+        if (gw <= 0 || gh <= 0) return emptyList()
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val mask = BooleanArray(gw * gh)
+        val hsv = FloatArray(3)
+        for (gy in 0 until gh) {
+            for (gx in 0 until gw) {
+                android.graphics.Color.colorToHSV(pixels[(gy * step) * w + gx * step], hsv)
+                if (hsv[0] in 65f..115f && hsv[1] > 0.55f && hsv[2] > 0.65f) mask[gy * gw + gx] = true
+            }
+        }
+        val seen = BooleanArray(gw * gh)
+        val queue = IntArray(gw * gh)
+        val out = mutableListOf<IntArray>()
+        val minSize = w * 0.03
+        val maxSize = w * 0.25
+        for (start in mask.indices) {
+            if (!mask[start] || seen[start]) continue
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            seen[start] = true
+            var minX = gw
+            var maxX = 0
+            var minY = gh
+            var maxY = 0
+            var count = 0
+            while (head < tail) {
+                val i = queue[head++]
+                val x = i % gw
+                val y = i / gw
+                count++
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+                for (dy in -2..2) {
+                    for (dx in -2..2) {
+                        val nx = x + dx
+                        val ny = y + dy
+                        if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue
+                        val j = ny * gw + nx
+                        if (mask[j] && !seen[j]) {
+                            seen[j] = true
+                            queue[tail++] = j
+                        }
+                    }
+                }
+            }
+            val bw = ((maxX - minX + 1) * step).toDouble()
+            val bh = ((maxY - minY + 1) * step).toDouble()
+            val ratio = bw / bh
+            if (count >= 6 && bw in minSize..maxSize && bh in minSize..maxSize && ratio in 0.6..1.6) {
+                val cx = ((minX + maxX + 1) * step / 2.0) / w * 1000.0
+                val cy = ((minY + maxY + 1) * step / 2.0) / h * 1000.0
+                out += intArrayOf(cx.toInt().coerceIn(0, 1000), cy.toInt().coerceIn(0, 1000))
+            }
+        }
+        return out.sortedWith(compareBy({ it[1] }, { it[0] })).take(8)
     }
 
     // ---------------- Floating bubble ----------------

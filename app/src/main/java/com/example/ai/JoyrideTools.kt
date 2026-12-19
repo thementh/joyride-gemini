@@ -24,7 +24,9 @@ object JoyrideAiSpec {
             "new screenshot for a highlight, marker or circle that appeared, and tap it to finish the action. " +
             "When the user gives an ongoing task such as 'keep playing', keep going on your own: act, look at " +
             "the result, use the wait tool while the other side moves or the app loads, then act again, until " +
-            "the task is finished or the user says stop. For board games, tap the exact center of squares and pieces."
+            "the task is finished or the user says stop. For board games, tap the exact center of squares and pieces. " +
+            "When a tool result lists green markers, those are the only valid places to tap next to complete the " +
+            "move; tap one of those exact coordinates and never move a piece anywhere else."
 }
 
 sealed interface JoyrideToolCall {
