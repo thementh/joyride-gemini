@@ -999,6 +999,40 @@ class JoyrideAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val pendingNodes = HashMap<Int, AccessibilityNodeInfo>()
+
+    /** Nodes behind the ids of the latest read_screen, so type_text can target a field directly. */
+    @Volatile var lastNodes: Map<Int, AccessibilityNodeInfo> = emptyMap()
+        private set
+
+    /** Sets text straight into a field without tapping it, so the keyboard does not open. */
+    fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (!node.isEditable || node.isPassword) return false
+        val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    /** First visible, non-password text box on screen (used when nothing is focused). */
+    fun firstEditable(): AccessibilityNodeInfo? {
+        val roots = windows
+            .filter { it.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .mapNotNull { it.root }
+            .ifEmpty { listOfNotNull(rootInActiveWindow) }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        roots.forEach { queue.add(it) }
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 600) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isEditable && node.isVisibleToUser && !node.isPassword) return node
+            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+        }
+        return null
+    }
+
     data class ScreenElement(val id: Int, val role: String, val label: String, val x: Int, val y: Int)
 
     @Volatile var lastElements: List<ScreenElement> = emptyList()
@@ -1008,9 +1042,11 @@ class JoyrideAccessibilityService : AccessibilityService() {
     fun readScreen(max: Int = 90): List<ScreenElement> {
         val screen = screen()
         val out = mutableListOf<ScreenElement>()
+        pendingNodes.clear()
         val roots = windows.filter { it.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
         for (root in roots) collect(root, screen, out, max, 0)
         lastElements = out
+        lastNodes = HashMap(pendingNodes)
         return out
     }
 
@@ -1044,6 +1080,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                     x = (r.exactCenterX() / screen.widthPx * 1000f).toInt().coerceIn(0, 1000),
                     y = (r.exactCenterY() / screen.heightPx * 1000f).toInt().coerceIn(0, 1000),
                 )
+                pendingNodes[out.size] = node
             }
         }
         for (i in 0 until node.childCount) {
@@ -1150,7 +1187,7 @@ class AccessibilityControlExecutor(
     }
 
     private fun typeText(svc: JoyrideAccessibilityService, text: String): Boolean {
-        val node = svc.focusedEditable() ?: return false
+        val node = svc.focusedEditable() ?: svc.firstEditable() ?: return false
         if (SafetyGuard.isPasswordFieldBlocked(node.isPassword)) return false
         val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         val args = Bundle().apply {

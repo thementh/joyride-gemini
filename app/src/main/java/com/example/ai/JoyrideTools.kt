@@ -15,7 +15,7 @@ object JoyrideAiSpec {
             "tap_element with the matching id. Only use tap(x, y) with 0-1000 coordinates when the target " +
             "is not in that list, for example inside an image, map, video or game. After each action, " +
             "check the next screenshot or call read_screen again before the next action, because the " +
-            "screen and the ids change. Use type_text only after tapping a text field. Keep spoken replies " +
+            "screen and the ids change. To type, call type_text directly with the text box id from read_screen (or no id for the current text box); never tap the text box first, so the keyboard stays closed. Keep spoken replies " +
             "short. Before buying anything, sending a message, posting, deleting data or changing " +
             "settings, say what you're about to do and wait for the user to say yes. Never enter " +
             "passwords or payment details. Call end_session when the user is done. " +

@@ -337,6 +337,7 @@ class JoyrideLiveService : Service() {
         capture: ScreenCaptureEngine,
     ) {
         val msg = Json.parseToJsonElement(text).jsonObject
+        lastActivityMs = android.os.SystemClock.uptimeMillis()
 
         if (msg.containsKey("setupComplete")) {
             Log.d(TAG, "Gemini Live (direct) setup complete.")
@@ -433,6 +434,19 @@ class JoyrideLiveService : Service() {
                             true
                         }
                     }
+                    "type_text" -> {
+                        val wanted = args["id"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.toInt()
+                        val node = wanted?.let { controls?.lastNodes?.get(it) }
+                        if (node != null && controls != null) {
+                            val blocked = SafetyGuard.isDeviceLocked(applicationContext) ||
+                                SafetyGuard.isBlockedForegroundScreen(controls.foregroundPackage(), controls.lastClass)
+                            val typed = !blocked && controls.setText(node, args["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            if (!typed) detail = "Could not type there (password field, lock screen or protected screen)."
+                            typed
+                        } else {
+                            controlExecutor.execute(joyrideToolCallOf(name, args))
+                        }
+                    }
                     "open_app" -> {
                         val wanted = args["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                         val (opened, note) = launchApp(wanted)
@@ -482,7 +496,7 @@ class JoyrideLiveService : Service() {
                 }
                 detail?.let { result["details"] = JsonPrimitive(it) }
                 lastAction = name.replace('_', ' ') + if (ok) " ✓" else " ✗"
-                if (optionOn("Live captions")) {
+                if (optionOn("Live captions") || !optionOn("Voice replies")) {
                     com.example.control.JoyrideAccessibilityService.instance
                         ?.showCaptions(userCaption.toString(), geminiCaption.toString(), lastAction)
                 }
@@ -607,12 +621,14 @@ class JoyrideLiveService : Service() {
     private var micAudio: AudioEngine? = null
     private var micSocket: WebSocket? = null
     @Volatile private var userHeardThisTurn = false
+    @Volatile private var lastActivityMs = android.os.SystemClock.uptimeMillis()
 
     private fun openMic() {
         val audio = micAudio ?: return
         val socket = micSocket ?: return
         if (micOpen) return
         userHeardThisTurn = false
+        lastActivityMs = android.os.SystemClock.uptimeMillis()
         try {
             audio.startCapture { pcmChunk ->
                 sendDirect(socket, realtimeInput("audio", "audio/pcm;rate=" + AudioEngine.CAPTURE_SAMPLE_RATE, pcmChunk))
@@ -673,6 +689,16 @@ class JoyrideLiveService : Service() {
                 JoyrideSessionStore.updateRemainingSeconds(remaining)
                 if (SafetyGuard.isDeviceLocked(applicationContext)) {
                     stopSession(reason = "Ended because screen locked")
+                    return@launch
+                }
+                // Daily use: don't stay connected (and upload screenshots) once the work is done.
+                val idleMs = android.os.SystemClock.uptimeMillis() - lastActivityMs
+                if (!micOpen && idleMs > 45_000L) {
+                    stopSession(reason = "Done. Tap the tile or bubble for a new command.")
+                    return@launch
+                }
+                if (micOpen && idleMs > 90_000L) {
+                    stopSession(reason = "No command heard")
                     return@launch
                 }
             }
@@ -805,7 +831,7 @@ private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
 {"behavior":"BLOCKING","name":"long_press","description":"Long-press a point on the screen for 600 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x":{"type":"INTEGER"},"y":{"type":"INTEGER"}},"required":["x","y"]}},
 {"behavior":"BLOCKING","name":"swipe","description":"Swipe from (x1, y1) to (x2, y2) over 300 ms. Coordinates 0-1000.","parameters":{"type":"OBJECT","properties":{"x1":{"type":"INTEGER"},"y1":{"type":"INTEGER"},"x2":{"type":"INTEGER"},"y2":{"type":"INTEGER"}},"required":["x1","y1","x2","y2"]}},
 {"behavior":"BLOCKING","name":"scroll","description":"Scroll the screen. 'down' reveals content below.","parameters":{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["up","down","left","right"]}},"required":["direction"]}},
-{"behavior":"BLOCKING","name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"behavior":"BLOCKING","name":"type_text","description":"Type text straight into a text box without tapping it (the keyboard stays closed). Give the box id from read_screen, or leave id out to use the focused or first text box. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"},"id":{"type":"INTEGER","description":"Text box id from read_screen (optional)"}},"required":["text"]}},
 {"behavior":"BLOCKING","name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
 {"behavior":"BLOCKING","name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
 {"behavior":"BLOCKING","name":"open_app","description":"Open an installed app directly by its name, for example 'YouTube' or 'Chrome'. Always use this to open apps; never look for app icons.","parameters":{"type":"OBJECT","properties":{"name":{"type":"STRING","description":"The app's name as shown under its icon"}},"required":["name"]}},
