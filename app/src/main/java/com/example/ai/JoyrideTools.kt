@@ -26,7 +26,11 @@ object JoyrideAiSpec {
             "the result, use the wait tool while the other side moves or the app loads, then act again, until " +
             "the task is finished or the user says stop. For board games, tap the exact center of squares and pieces. " +
             "When a tool result lists green markers, those are the only valid places to tap next to complete the " +
-            "move; tap one of those exact coordinates and never move a piece anywhere else."
+            "move; tap one of those exact coordinates and never move a piece anywhere else. " +
+            "To open an app, always call open_app with the app's exact name; never look for icons on the home " +
+            "screen or in the app drawer, and never open a different app that only looks similar. " +
+            "Do the same request the same way every time, using the most direct method: open_app first, then " +
+            "read_screen and tap_element, and only then searching or scrolling."
 }
 
 sealed interface JoyrideToolCall {

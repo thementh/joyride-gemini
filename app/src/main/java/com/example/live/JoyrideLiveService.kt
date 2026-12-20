@@ -433,6 +433,12 @@ class JoyrideLiveService : Service() {
                             true
                         }
                     }
+                    "open_app" -> {
+                        val wanted = args["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val (opened, note) = launchApp(wanted)
+                        detail = note
+                        opened
+                    }
                     "wait" -> {
                         val secs = (args["seconds"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 2.0)
                             .coerceIn(0.5, 10.0)
@@ -563,6 +569,38 @@ class JoyrideLiveService : Service() {
                 "working, say so and say what you will try next. When the task is finished, say so. " +
                 "Keep each of these updates to one short sentence."
         }
+
+    // ---------------- open_app: launch apps directly by name ----------------
+
+    private fun launchApp(name: String): Pair<Boolean, String> {
+        if (name.isEmpty()) return false to "No app name given."
+        val pm = packageManager
+        val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcherQuery, 0)
+            .map { it.loadLabel(pm).toString().trim() to it.activityInfo.packageName }
+            .filter { it.second != packageName }
+            .distinctBy { it.second }
+        val q = name.lowercase()
+        // Exact name first, so "YouTube" never opens "YouTube Music", "YouTube Kids" or look-alikes.
+        val match = apps.firstOrNull { it.first.equals(name, ignoreCase = true) }
+            ?: apps.filter { it.first.lowercase().startsWith(q) }.minByOrNull { it.first.length }
+            ?: apps.filter { it.first.lowercase().contains(q) }.minByOrNull { it.first.length }
+        if (match == null) {
+            val names = apps.map { it.first }.sorted().take(80).joinToString(", ")
+            return false to "No installed app is called '" + name + "'. Installed apps: " + names
+        }
+        val intent = pm.getLaunchIntentForPackage(match.second)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            ?: return false to "Could not open " + match.first + "."
+        val launcher: Context = com.example.control.JoyrideAccessibilityService.instance ?: this
+        return try {
+            launcher.startActivity(intent)
+            true to "Opened " + match.first + "."
+        } catch (e: Exception) {
+            Log.w(TAG, "open_app failed", e)
+            false to "Could not open " + match.first + "."
+        }
+    }
 
     // ---------------- Microphone: one command at a time ----------------
 
@@ -770,6 +808,7 @@ private const val DIRECT_TOOLS_JSON = """{"functionDeclarations":[
 {"behavior":"BLOCKING","name":"type_text","description":"Append text into the focused editable field. Never use for passwords.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
 {"behavior":"BLOCKING","name":"press_key","description":"Press a system key.","parameters":{"type":"OBJECT","properties":{"key":{"type":"STRING","enum":["back","home","recents","enter"]}},"required":["key"]}},
 {"behavior":"BLOCKING","name":"show_label","description":"Show a short caption on screen for 5 seconds.","parameters":{"type":"OBJECT","properties":{"text":{"type":"STRING"}},"required":["text"]}},
+{"behavior":"BLOCKING","name":"open_app","description":"Open an installed app directly by its name, for example 'YouTube' or 'Chrome'. Always use this to open apps; never look for app icons.","parameters":{"type":"OBJECT","properties":{"name":{"type":"STRING","description":"The app's name as shown under its icon"}},"required":["name"]}},
 {"behavior":"BLOCKING","name":"wait","description":"Wait a few seconds (for example while a game opponent moves or a page loads), then get a fresh screenshot.","parameters":{"type":"OBJECT","properties":{"seconds":{"type":"NUMBER","description":"0.5 to 10"}},"required":["seconds"]}},
 {"behavior":"BLOCKING","name":"end_session","description":"End the session when the user is done."},
 {"behavior":"BLOCKING","name":"read_screen","description":"List the visible buttons, text and input fields with ids and exact 0-1000 center coordinates. Call this before tapping."},
