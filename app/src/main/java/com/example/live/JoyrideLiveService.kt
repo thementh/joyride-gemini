@@ -85,6 +85,20 @@ class JoyrideLiveService : Service() {
         fun createQuickStartIntent(context: Context): Intent =
             Intent(context, JoyrideLiveService::class.java).apply { action = ACTION_START }
 
+        const val ACTION_LISTEN = "com.example.joyride.ACTION_LISTEN"
+
+        /** True while a session is running; read by the bubble, tile and quick start. */
+        @Volatile var running = false
+            private set
+
+        /** True while the microphone is open for a command. */
+        @Volatile var micOpen = false
+            private set
+
+        /** Re-opens the microphone in a running session (one command at a time). */
+        fun createListenIntent(context: Context): Intent =
+            Intent(context, JoyrideLiveService::class.java).apply { action = ACTION_LISTEN }
+
         fun createStopIntent(context: Context): Intent =
             Intent(context, JoyrideLiveService::class.java).apply {
                 action = ACTION_STOP
@@ -135,6 +149,11 @@ class JoyrideLiveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_LISTEN -> {
+                if (running) openMic()
+                return START_NOT_STICKY
+            }
+
             ACTION_STOP -> {
                 stopSession(reason = "Stopped by user")
                 return START_NOT_STICKY
@@ -159,6 +178,7 @@ class JoyrideLiveService : Service() {
     }
 
     private fun startLiveSession(resultCode: Int, resultData: Intent?) {
+        running = true
         stopping.set(false)
         JoyrideSessionStore.resetSessionOverlays()
         JoyrideSessionStore.updateStatus(SessionStatus.Connecting)
@@ -323,9 +343,9 @@ class JoyrideLiveService : Service() {
             JoyrideSessionStore.updateStatus(SessionStatus.Listening)
             updateNotification(getString(R.string.notification_text_listening))
             audio.startPlayback()
-            audio.startCapture { pcmChunk ->
-                sendDirect(socket, realtimeInput("audio", "audio/pcm;rate=" + AudioEngine.CAPTURE_SAMPLE_RATE, pcmChunk))
-            }
+            micAudio = audio
+            micSocket = socket
+            openMic()
             capture.start { jpegBytes ->
                 sendDirect(socket, realtimeInput("video", "image/jpeg", jpegBytes))
                 JoyrideSessionStore.markFrameSent()
@@ -343,7 +363,8 @@ class JoyrideLiveService : Service() {
                 val inline = part.jsonObject["inlineData"]?.jsonObject ?: continue
                 val mime = inline["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val data = inline["data"]?.jsonPrimitive?.contentOrNull ?: continue
-                if (mime.startsWith("audio/")) {
+                // "Voice replies" off (default): show text only, never play Gemini's voice.
+                if (mime.startsWith("audio/") && optionOn("Voice replies")) {
                     audio.enqueuePcm24k(Base64.decode(data, Base64.DEFAULT))
                 }
             }
@@ -365,17 +386,31 @@ class JoyrideLiveService : Service() {
                 }
                 geminiCaption.append(said)
             }
-            if ((heard != null || said != null) && optionOn("Live captions")) {
+            if (heard != null) userHeardThisTurn = true
+            // One command at a time: once Gemini starts answering what you said, close the mic.
+            if (optionOn("One command at a time") && micOpen && userHeardThisTurn &&
+                (said != null || content["modelTurn"] != null)
+            ) {
+                closeMic()
+            }
+            if ((heard != null || said != null) && (optionOn("Live captions") || !optionOn("Voice replies"))) {
                 com.example.control.JoyrideAccessibilityService.instance
                     ?.showCaptions(userCaption.toString(), geminiCaption.toString(), lastAction)
             }
-            if (content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) modelTurnDone = true
+            if (content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) {
+                modelTurnDone = true
+                // Gemini asked you something: open the mic so you can answer.
+                if (optionOn("One command at a time") && !micOpen && geminiCaption.toString().trim().endsWith("?")) {
+                    openMic()
+                }
+            }
             return
         }
 
         val calls = msg["toolCall"]?.jsonObject?.get("functionCalls")?.jsonArray
         if (calls != null) {
             if (calls.isEmpty()) return
+            if (optionOn("One command at a time") && micOpen) closeMic()
             JoyrideSessionStore.updateStatus(SessionStatus.Working)
             updateNotification(getString(R.string.notification_text_working))
 
@@ -529,6 +564,38 @@ class JoyrideLiveService : Service() {
                 "Keep each of these updates to one short sentence."
         }
 
+    // ---------------- Microphone: one command at a time ----------------
+
+    private var micAudio: AudioEngine? = null
+    private var micSocket: WebSocket? = null
+    @Volatile private var userHeardThisTurn = false
+
+    private fun openMic() {
+        val audio = micAudio ?: return
+        val socket = micSocket ?: return
+        if (micOpen) return
+        userHeardThisTurn = false
+        try {
+            audio.startCapture { pcmChunk ->
+                sendDirect(socket, realtimeInput("audio", "audio/pcm;rate=" + AudioEngine.CAPTURE_SAMPLE_RATE, pcmChunk))
+            }
+            micOpen = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not open microphone", e)
+            return
+        }
+        JoyrideSessionStore.updateStatus(SessionStatus.Listening)
+        updateNotification(getString(R.string.notification_text_listening))
+        com.example.control.JoyrideAccessibilityService.instance?.showCaptions("", "", "listening for your command…")
+    }
+
+    private fun closeMic() {
+        if (!micOpen) return
+        micOpen = false
+        micAudio?.stopCapture()
+        micSocket?.let { sendDirect(it, "{\"realtimeInput\":{\"audioStreamEnd\":true}}") }
+    }
+
     private fun sendDirect(socket: WebSocket, json: String) {
         if (!stopping.get()) socket.send(json)
     }
@@ -595,6 +662,10 @@ class JoyrideLiveService : Service() {
     }
 
     private fun cleanupResources() {
+        running = false
+        micOpen = false
+        micAudio = null
+        micSocket = null
         com.example.control.JoyrideAccessibilityService.instance?.clearCaptions()
         directSocket?.cancel()
         directSocket = null

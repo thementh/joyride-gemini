@@ -75,6 +75,9 @@ data class VoiceStageState(
         "Talk me through it" to true,
         "Live captions" to true,
         "Precision grid" to true,
+        "One command at a time" to true,
+        "Voice replies" to false,
+        "Floating bubble" to true,
     ),
     val lastGestureNote: String? = null,
 )
@@ -274,6 +277,22 @@ object JoyrideSessionStore {
     }
 
     fun toggleQuickOption(label: String) {
+        flipQuickOption(label)
+        if (label == "Floating bubble") {
+            val on = _state.value.voiceStage.quickToggles[label] ?: true
+            JoyrideAccessibilityService.instance?.setBubbleEnabled(on)
+        }
+    }
+
+    fun setQuickOption(label: String, value: Boolean) {
+        _state.update { current ->
+            val updated = current.voiceStage.quickToggles.toMutableMap()
+            updated[label] = value
+            current.copy(voiceStage = current.voiceStage.copy(quickToggles = updated))
+        }
+    }
+
+    private fun flipQuickOption(label: String) {
         _state.update { current ->
             val updated = current.voiceStage.quickToggles.toMutableMap()
             updated[label] = !(updated[label] ?: false)

@@ -110,8 +110,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Opening Joyride brings the floating bubble back if it was closed.
-        com.example.control.JoyrideAccessibilityService.instance?.showBubble(force = true)
+        // Keep the "Floating bubble" option in sync with the bubble's saved state.
+        val bubbleOn = com.example.control.JoyrideAccessibilityService.instance?.bubbleEnabled ?: true
+        com.example.control.JoyrideSessionStore.setQuickOption("Floating bubble", bubbleOn)
     }
 
     private fun beginStartSessionFlow() {
@@ -206,6 +207,15 @@ class MainActivity : ComponentActivity() {
 class QuickStartActivity : android.app.Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (JoyrideLiveService.running) {
+            // Session running: mic on -> stop; mic off -> listen for another command.
+            startService(
+                if (JoyrideLiveService.micOpen) JoyrideLiveService.createStopIntent(this)
+                else JoyrideLiveService.createListenIntent(this)
+            )
+            finish()
+            return
+        }
         val controls = com.example.control.JoyrideAccessibilityService.instance
         val ready = controls != null && controls.canScreenshot &&
             GeminiKeyStore.read(this) != null &&
@@ -218,5 +228,43 @@ class QuickStartActivity : android.app.Activity() {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         finish()
+    }
+}
+
+/** Quick Settings tile: swipe down, tap "Joyride" to start, give another command, or stop. */
+class JoyrideTileService : android.service.quicksettings.TileService() {
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.let { tile ->
+            tile.state = if (JoyrideLiveService.running) {
+                android.service.quicksettings.Tile.STATE_ACTIVE
+            } else {
+                android.service.quicksettings.Tile.STATE_INACTIVE
+            }
+            tile.subtitle = when {
+                !JoyrideLiveService.running -> "Tap to start"
+                JoyrideLiveService.micOpen -> "Listening"
+                else -> "Working"
+            }
+            tile.updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        val intent = Intent(this, QuickStartActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            val pending = android.app.PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            startActivityAndCollapse(pending)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
     }
 }

@@ -567,7 +567,9 @@ class JoyrideAccessibilityService : AccessibilityService() {
     }
 
     private fun bubbleColor(): Int = when (JoyrideSessionStore.state.value.status) {
-        is SessionStatus.Listening, is SessionStatus.Working -> 0xFF10B981.toInt()
+        is SessionStatus.Listening, is SessionStatus.Working ->
+            if (com.example.live.JoyrideLiveService.micOpen) 0xFF10B981.toInt() // green: listening
+            else 0xFF8B5CF6.toInt() // purple: working, mic off
         is SessionStatus.Connecting -> 0xFFF59E0B.toInt()
         else -> 0xFF2F7BFF.toInt()
     }
@@ -740,13 +742,29 @@ class JoyrideAccessibilityService : AccessibilityService() {
     }
 
     /** Closed by dragging onto the X. Comes back the next time the Joyride app is opened. */
+    val bubbleEnabled: Boolean
+        get() = !bubblePrefs.getBoolean("hidden", false)
+
+    /** "Floating bubble" option in the app. */
+    fun setBubbleEnabled(on: Boolean) {
+        if (on) {
+            showBubble(force = true)
+        } else {
+            overlayHandler.post {
+                bubblePrefs.edit().putBoolean("hidden", true).apply()
+                removeBubble()
+            }
+        }
+    }
+
     private fun closeBubbleByUser() {
         bubblePrefs.edit().putBoolean("hidden", true).apply()
+        JoyrideSessionStore.setQuickOption("Floating bubble", false)
         removeBubble()
         runCatching {
             android.widget.Toast.makeText(
                 this,
-                "Bubble closed. Open Joyride to bring it back.",
+                "Bubble hidden. Use the Joyride Quick Settings tile, or turn the bubble back on in Joyride's Options.",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
@@ -807,7 +825,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 }
                 tv.text = text
                 overlayHandler.removeCallbacks(hideCaptionRunnable)
-                overlayHandler.postDelayed(hideCaptionRunnable, 6000L)
+                overlayHandler.postDelayed(hideCaptionRunnable, 12000L)
             } catch (e: Exception) {
                 android.util.Log.w("JoyrideCaptions", "Could not show captions", e)
             }
@@ -956,8 +974,13 @@ class JoyrideAccessibilityService : AccessibilityService() {
 
     private fun toggleSession() {
         try {
-            if (sessionActive()) {
-                startService(com.example.live.JoyrideLiveService.createStopIntent(this))
+            if (com.example.live.JoyrideLiveService.running) {
+                // Mic off (Gemini working): tap to give another command. Mic on: tap to stop.
+                if (com.example.live.JoyrideLiveService.micOpen) {
+                    startService(com.example.live.JoyrideLiveService.createStopIntent(this))
+                } else {
+                    startService(com.example.live.JoyrideLiveService.createListenIntent(this))
+                }
             } else {
                 startActivity(
                     Intent(this, com.example.QuickStartActivity::class.java)
