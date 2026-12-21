@@ -482,6 +482,53 @@ class JoyrideAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Full-size picture of the screen for the user, without Joyride's bubble, captions or grid. */
+    suspend fun cleanScreenshot(): android.graphics.Bitmap? {
+        clearCaptions()
+        overlayHandler.post { bubble?.visibility = android.view.View.INVISIBLE }
+        try {
+            kotlinx.coroutines.delay(400)
+            // Android allows about three screenshots a second and Gemini's frames use the same limit, so retry.
+            repeat(5) {
+                fullBitmap()?.let { shot -> return shot }
+                kotlinx.coroutines.delay(400)
+            }
+            return null
+        } finally {
+            overlayHandler.post { bubble?.visibility = android.view.View.VISIBLE }
+        }
+    }
+
+    private suspend fun fullBitmap(): android.graphics.Bitmap? = suspendCancellableCoroutine { cont ->
+        try {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val shot = try {
+                            val buffer = result.hardwareBuffer
+                            val hw = android.graphics.Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                            val soft = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                            hw?.recycle()
+                            buffer.close()
+                            soft
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (cont.isActive) cont.resume(shot)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+            )
+        } catch (_: Exception) {
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+
     /** Bright green markers found in the latest screenshot, as [x, y] centers in 0-1000. */
     @Volatile var lastHighlights: List<IntArray> = emptyList()
         private set
@@ -775,8 +822,8 @@ class JoyrideAccessibilityService : AccessibilityService() {
     private var captionView: android.widget.TextView? = null
     private val hideCaptionRunnable = Runnable { removeCaptionNow() }
 
-    /** Shows "You: ..." and "Gemini: ..." near the top of the screen; fades after 6 s of quiet. */
-    fun showCaptions(userText: String, geminiText: String, action: String = "") {
+    /** Shows "You: ..." and "Gemini: ..." near the top of the screen; fades after holdMs of quiet. */
+    fun showCaptions(userText: String, geminiText: String, action: String = "", holdMs: Long = 12_000L) {
         overlayHandler.post {
             try {
                 val text = buildString {
@@ -785,7 +832,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                     if (u.isNotEmpty()) append("You: ").append(u.takeLast(120))
                     if (g.isNotEmpty()) {
                         if (isNotEmpty()) append('\n')
-                        append("Gemini: ").append(g.takeLast(220))
+                        append("Gemini: ").append(g.takeLast(400))
                     }
                     if (action.isNotEmpty()) {
                         if (isNotEmpty()) append('\n')
@@ -825,7 +872,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 }
                 tv.text = text
                 overlayHandler.removeCallbacks(hideCaptionRunnable)
-                overlayHandler.postDelayed(hideCaptionRunnable, 12000L)
+                overlayHandler.postDelayed(hideCaptionRunnable, holdMs)
             } catch (e: Exception) {
                 android.util.Log.w("JoyrideCaptions", "Could not show captions", e)
             }

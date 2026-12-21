@@ -76,6 +76,7 @@ data class VoiceStageState(
         "Live captions" to true,
         "Precision grid" to true,
         "Data saver" to true,
+        "Google answers" to true,
         "One command at a time" to true,
         "Voice replies" to false,
         "Floating bubble" to true,
@@ -301,6 +302,8 @@ object JoyrideSessionStore {
     fun queueCommand(text: String) {
         queuedCommand = System.currentTimeMillis() to text
     }
+
+    fun hasQueuedCommand(): Boolean = queuedCommand != null
 
     /** Returns the waiting command once; an old one (start was cancelled) is dropped. */
     fun takeQueuedCommand(): String? {
