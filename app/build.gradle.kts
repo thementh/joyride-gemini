@@ -14,8 +14,10 @@ android {
     applicationId = "com.aistudio.joyridegemini.vktzqm"
     minSdk = 33
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    // GitHub Actions passes its build number, so the app can show which build is installed.
+    val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+    versionCode = buildNumber
+    versionName = "1.0." + buildNumber
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

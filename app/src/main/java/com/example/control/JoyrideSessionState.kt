@@ -75,6 +75,7 @@ data class VoiceStageState(
         "Talk me through it" to true,
         "Live captions" to true,
         "Precision grid" to true,
+        "Data saver" to true,
         "One command at a time" to true,
         "Voice replies" to false,
         "Floating bubble" to true,
@@ -276,8 +277,41 @@ object JoyrideSessionStore {
         return submitted
     }
 
+    // ---- Options are remembered between app restarts ----
+    private var optionPrefs: android.content.SharedPreferences? = null
+
+    @Synchronized
+    fun init(context: android.content.Context) {
+        JoyrideMemory.init(context)
+        if (optionPrefs != null) return
+        val prefs = context.applicationContext
+            .getSharedPreferences("joyride_options", android.content.Context.MODE_PRIVATE)
+        _state.update { current ->
+            val restored = current.voiceStage.quickToggles.mapValues { (label, value) ->
+                if (label == "Floating bubble") value else prefs.getBoolean(label, value)
+            }
+            current.copy(voiceStage = current.voiceStage.copy(quickToggles = restored))
+        }
+        optionPrefs = prefs
+    }
+
+    // ---- Typed commands and routines waiting for a session to connect ----
+    @Volatile private var queuedCommand: Pair<Long, String>? = null
+
+    fun queueCommand(text: String) {
+        queuedCommand = System.currentTimeMillis() to text
+    }
+
+    /** Returns the waiting command once; an old one (start was cancelled) is dropped. */
+    fun takeQueuedCommand(): String? {
+        val waiting = queuedCommand ?: return null
+        queuedCommand = null
+        return waiting.second.takeIf { System.currentTimeMillis() - waiting.first < 90_000L }
+    }
+
     fun toggleQuickOption(label: String) {
         flipQuickOption(label)
+        optionPrefs?.edit()?.putBoolean(label, _state.value.voiceStage.quickToggles[label] ?: true)?.apply()
         if (label == "Floating bubble") {
             val on = _state.value.voiceStage.quickToggles[label] ?: true
             JoyrideAccessibilityService.instance?.setBubbleEnabled(on)
@@ -320,5 +354,85 @@ object JoyrideSessionStore {
                 remainingSeconds = JoyrideSessionSnapshot.MAX_SESSION_SECONDS,
             )
         }
+    }
+}
+
+data class JoyrideMemoryState(
+    val rules: List<String> = emptyList(),
+    val routines: Map<String, String> = emptyMap(),
+)
+
+/** Rules and routines the user asked Joyride to keep. Stored only on this phone. */
+object JoyrideMemory {
+    private const val MAX_RULES = 40
+    private const val MAX_ROUTINES = 20
+    private var prefs: android.content.SharedPreferences? = null
+    private val _state = MutableStateFlow(JoyrideMemoryState())
+    val state: StateFlow<JoyrideMemoryState> = _state.asStateFlow()
+
+    @Synchronized
+    fun init(context: android.content.Context) {
+        if (prefs != null) return
+        val p = context.applicationContext
+            .getSharedPreferences("joyride_memory", android.content.Context.MODE_PRIVATE)
+        try {
+            val rules = org.json.JSONArray(p.getString("rules", "[]"))
+            val routines = org.json.JSONObject(p.getString("routines", "{}") ?: "{}")
+            _state.value = JoyrideMemoryState(
+                rules = (0 until rules.length()).map { rules.getString(it) },
+                routines = routines.keys().asSequence().associateWith { routines.getString(it) },
+            )
+        } catch (e: Exception) {
+            android.util.Log.w("JoyrideMemory", "Could not read saved memory", e)
+        }
+        prefs = p
+    }
+
+    private fun save(next: JoyrideMemoryState) {
+        _state.value = next
+        prefs?.edit()
+            ?.putString("rules", org.json.JSONArray(next.rules).toString())
+            ?.putString("routines", org.json.JSONObject(next.routines).toString())
+            ?.apply()
+    }
+
+    @Synchronized
+    fun remember(raw: String): Pair<Boolean, String> {
+        val text = raw.trim().take(300)
+        val now = _state.value
+        if (text.isEmpty()) return false to "Nothing to remember."
+        if (now.rules.any { it.equals(text, ignoreCase = true) }) return true to "Already remembered."
+        if (now.rules.size >= MAX_RULES) return false to "Memory is full. Ask the user what to forget."
+        save(now.copy(rules = now.rules + text))
+        return true to "Remembered for every future session."
+    }
+
+    @Synchronized
+    fun saveRoutine(rawName: String, rawSteps: String): Pair<Boolean, String> {
+        val name = rawName.trim().take(40)
+        val steps = rawSteps.trim().take(800)
+        val now = _state.value
+        if (name.isEmpty() || steps.isEmpty()) return false to "A routine needs a name and steps."
+        val others = now.routines.filterKeys { !it.equals(name, ignoreCase = true) }
+        if (others.size >= MAX_ROUTINES) return false to "Too many routines. Ask the user which to delete."
+        save(now.copy(routines = others + (name to steps)))
+        return true to ("Saved routine '" + name + "'.")
+    }
+
+    /** Forgets one rule or routine. If several match, nothing is deleted. */
+    @Synchronized
+    fun forget(raw: String): Pair<Boolean, String> {
+        val q = raw.trim().lowercase()
+        if (q.isEmpty()) return false to "Say what to forget."
+        val now = _state.value
+        val all = now.rules + now.routines.keys
+        val exact = all.filter { it.lowercase() == q }
+        val hits = exact.ifEmpty { all.filter { it.lowercase().contains(q) } }
+        if (hits.size != 1) {
+            val shown = (if (hits.isEmpty()) all else hits).joinToString("; ")
+            return false to ((if (hits.isEmpty()) "No match. " else "Several match, ask which. ") + "Saved: " + shown)
+        }
+        save(now.copy(rules = now.rules - hits[0], routines = now.routines - hits[0]))
+        return true to ("Forgot: " + hits[0])
     }
 }

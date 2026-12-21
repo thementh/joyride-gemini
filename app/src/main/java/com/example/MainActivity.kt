@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.control.JoyrideSessionStore.init(applicationContext)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -95,6 +96,7 @@ class MainActivity : ComponentActivity() {
                             onStartRequested = ::beginStartSessionFlow,
                             onStopRequested = ::stopLiveSession,
                             onOpenControlsInfo = viewModel::openControlsInfoFromHome,
+                            onCommand = ::runCommand,
                         )
                     }
 
@@ -113,6 +115,16 @@ class MainActivity : ComponentActivity() {
         // Keep the "Floating bubble" option in sync with the bubble's saved state.
         val bubbleOn = com.example.control.JoyrideAccessibilityService.instance?.bubbleEnabled ?: true
         com.example.control.JoyrideSessionStore.setQuickOption("Floating bubble", bubbleOn)
+    }
+
+    /** Runs a typed command or saved routine, starting a session first if needed. */
+    private fun runCommand(text: String) {
+        if (JoyrideLiveService.running) {
+            startService(JoyrideLiveService.createCommandIntent(this, text))
+        } else {
+            com.example.control.JoyrideSessionStore.queueCommand(text)
+            beginStartSessionFlow()
+        }
     }
 
     private fun beginStartSessionFlow() {

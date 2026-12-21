@@ -30,17 +30,29 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Create debug keystore
+      # Every build must be signed with the same key, or Android refuses to update the installed app.
+      # The key lives in a draft release, which only people with write access can see.
+      - name: Get signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f debug.keystore ]; then
+          if gh release download signing-key --pattern debug.keystore; then
+            echo "Using the saved signing key"
+          elif gh release list --limit 200 | grep -q "Signing key"; then
+            echo "The saved signing key exists but could not be downloaded; stopping so updates keep working"
+            exit 1
+          else
             keytool -genkeypair -v -keystore debug.keystore -storepass android \
               -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            gh release create signing-key debug.keystore --draft \
+              --title "Signing key (do not delete or publish)" \
+              --notes "Keeps every build signed the same way so app updates install over the old version."
           fi
 
       - name: Build debug APK
         run: |
-          gradle assembleDebug --stacktrace
+          gradle assembleDebug --stacktrace -PbuildNumber=${{ github.run_number }}
           cp app/build/outputs/apk/debug/*.apk joyride-gemini.apk
 
       - uses: actions/upload-artifact@v4

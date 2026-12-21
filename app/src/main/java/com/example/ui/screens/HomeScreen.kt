@@ -34,7 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
@@ -55,7 +58,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,6 +115,7 @@ fun HomeScreen(
     onStartRequested: () -> Unit,
     onStopRequested: () -> Unit,
     onOpenControlsInfo: () -> Unit,
+    onCommand: (String) -> Unit = {},
 ) {
     val scrollState = rememberScrollState()
     val focusManager = LocalFocusManager.current
@@ -196,6 +204,8 @@ fun HomeScreen(
                                 .verticalScroll(scrollState),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            CommandCard(onCommand = onCommand)
+                            SavedMemoryCard(onCommand = onCommand)
                             InAppVoiceStageCard(stage = sessionState.voiceStage)
                             RecentActionsCard(actions = sessionState.actionLog)
                         }
@@ -225,6 +235,10 @@ fun HomeScreen(
                                 onStartRequested = onStartRequested,
                                 onStopRequested = onStopRequested,
                             )
+
+                            CommandCard(onCommand = onCommand)
+
+                            SavedMemoryCard(onCommand = onCommand)
 
                             InAppVoiceStageCard(stage = sessionState.voiceStage)
 
@@ -259,7 +273,7 @@ private fun HomeTopBar(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "GEMINI LIVE · AUDIO + VISION",
+                text = "GEMINI LIVE · BUILD " + com.example.BuildConfig.VERSION_CODE,
                 style = MaterialTheme.typography.labelSmall,
                 color = ElectricCyan,
             )
@@ -536,6 +550,122 @@ private fun StartStopConsole(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/** Type a command instead of saying it. */
+@Composable
+private fun CommandCard(onCommand: (String) -> Unit) {
+    var text by rememberSaveable { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    val send = {
+        val command = text.trim()
+        if (command.isNotEmpty()) {
+            text = ""
+            focus.clearFocus()
+            onCommand(command)
+        }
+    }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        placeholder = { Text("Type a command instead of talking") },
+        singleLine = true,
+        shape = RoundedCornerShape(20.dp),
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            imeAction = androidx.compose.ui.text.input.ImeAction.Send,
+        ),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { send() }),
+        trailingIcon = {
+            IconButton(onClick = { send() }) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "Send command",
+                    tint = ElectricCyan,
+                )
+            }
+        },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = ElectricCyan,
+            unfocusedBorderColor = ObsidianOutline,
+            focusedContainerColor = ObsidianSurface,
+            unfocusedContainerColor = ObsidianSurface,
+        ),
+        modifier = Modifier.fillMaxWidth().testTag("command_input"),
+    )
+}
+
+/** Routines (tap to run) and rules Joyride keeps between sessions; each can be deleted here. */
+@Composable
+private fun SavedMemoryCard(onCommand: (String) -> Unit) {
+    val memory by com.example.control.JoyrideMemory.state.collectAsState()
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = ObsidianSurface,
+        border = BorderStroke(1.dp, ObsidianOutlineSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Routines and memory",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (memory.rules.isEmpty() && memory.routines.isEmpty()) {
+                Text(
+                    text = "Nothing saved yet. Say \"remember that…\" or \"save a routine called morning: open " +
+                        "Spotify, then set the volume to 40\".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            memory.routines.forEach { (name, steps) ->
+                SavedRow(title = name, body = steps, onRun = { onCommand("Run my saved routine: " + name) }) {
+                    com.example.control.JoyrideMemory.forget(name)
+                }
+            }
+            memory.rules.forEach { rule ->
+                SavedRow(title = null, body = rule, onRun = null) {
+                    com.example.control.JoyrideMemory.forget(rule)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedRow(title: String?, body: String, onRun: (() -> Unit)?, onDelete: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianSurfaceHigh)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
+            if (title != null) {
+                Text(text = title, style = MaterialTheme.typography.labelLarge, color = ElectricCyan)
+            }
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onRun != null) {
+            IconButton(onClick = onRun) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "Run " + title, tint = LiveEmerald)
+            }
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Rounded.Close, contentDescription = "Delete", tint = MistSlate)
         }
     }
 }

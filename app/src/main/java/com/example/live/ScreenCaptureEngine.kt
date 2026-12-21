@@ -98,7 +98,7 @@ class ScreenCaptureEngine(
             // Brief warm-up so VirtualDisplay renders its first frame
             delay(250L)
             while (isActive && !released.get()) {
-                captureAndEmitFrame()
+                captureAndEmitFrame(periodic = true)
                 delay(PERIODIC_INTERVAL_MS)
             }
         }
@@ -121,8 +121,41 @@ class ScreenCaptureEngine(
         }
     }
 
-    private suspend fun captureAndEmitFrame() {
+    @Volatile private var lastSentLook: IntArray? = null
+    @Volatile private var lastSentAtMs = 0L
+
+    /** A tiny grayscale copy of a frame, just big enough to notice that something changed. */
+    private fun lookOf(jpeg: ByteArray): IntArray? {
+        val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+        val small = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) ?: return null
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        small.recycle()
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            pixels[i] = (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)) / 10
+        }
+        return pixels
+    }
+
+    private fun looksSame(a: IntArray?, b: IntArray?): Boolean {
+        if (a == null || b == null || a.size != b.size) return false
+        var changed = 0
+        for (i in a.indices) {
+            if (kotlin.math.abs(a[i] - b[i]) > 14 && ++changed >= 3) return false
+        }
+        return true
+    }
+
+    private suspend fun captureAndEmitFrame(periodic: Boolean = false) {
         val jpegBytes = captureLatestJpeg() ?: return
+        // Data saver: skip routine frames while the screen looks the same (but send one every 10 s).
+        val look = lookOf(jpegBytes)
+        val now = android.os.SystemClock.uptimeMillis()
+        val saver = com.example.control.JoyrideSessionStore.state.value.voiceStage.quickToggles["Data saver"] ?: true
+        if (periodic && saver && now - lastSentAtMs < 10_000L && looksSame(look, lastSentLook)) return
+        lastSentLook = look
+        lastSentAtMs = now
         try {
             onFrameReadyCallback?.invoke(jpegBytes)
         } catch (e: CancellationException) {
