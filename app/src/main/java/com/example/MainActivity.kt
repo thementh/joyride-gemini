@@ -220,11 +220,12 @@ class QuickStartActivity : android.app.Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (JoyrideLiveService.running) {
-            // Session running: mic on -> stop; mic off -> listen for another command.
-            startService(
-                if (JoyrideLiveService.micOpen) JoyrideLiveService.createStopIntent(this)
-                else JoyrideLiveService.createListenIntent(this)
-            )
+            // Working or listening: stop. Finished: listen for another command.
+            startService(JoyrideLiveService.createPressIntent(this))
+            finish()
+            return
+        }
+        if (JoyrideLiveService.justStopped()) {
             finish()
             return
         }
@@ -256,7 +257,8 @@ class JoyrideTileService : android.service.quicksettings.TileService() {
             tile.subtitle = when {
                 !JoyrideLiveService.running -> "Tap to start"
                 JoyrideLiveService.micOpen -> "Listening"
-                else -> "Working"
+                JoyrideLiveService.working -> "Working, tap to stop"
+                else -> "Tap to talk"
             }
             tile.updateTile()
         }

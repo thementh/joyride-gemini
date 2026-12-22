@@ -95,6 +95,19 @@ class JoyrideLiveService : Service() {
         @Volatile var micOpen = false
             private set
 
+        /** True from the end of your command until Gemini finishes; one press then stops it. */
+        @Volatile var working = false
+            private set
+
+        @Volatile private var stoppedAtMs = 0L
+
+        /** Right after a stop, extra presses must not start a new session by accident. */
+        fun justStopped(): Boolean = android.os.SystemClock.uptimeMillis() - stoppedAtMs < 1_500L
+
+        /** What the bubble or tile does in a running session: stop if busy or listening, else listen. */
+        fun createPressIntent(context: Context): Intent =
+            if (micOpen || working) createStopIntent(context) else createListenIntent(context)
+
         /** Re-opens the microphone in a running session (one command at a time). */
         fun createListenIntent(context: Context): Intent =
             Intent(context, JoyrideLiveService::class.java).apply { action = ACTION_LISTEN }
@@ -200,6 +213,7 @@ class JoyrideLiveService : Service() {
 
     private fun startLiveSession(resultCode: Int, resultData: Intent?) {
         running = true
+        working = true // connecting: a press cancels
         stopping.set(false)
         JoyrideSessionStore.resetSessionOverlays()
         JoyrideSessionStore.updateStatus(SessionStatus.Connecting)
@@ -443,6 +457,7 @@ class JoyrideLiveService : Service() {
             }
             if (content["turnComplete"]?.jsonPrimitive?.booleanOrNull == true) {
                 modelTurnDone = true
+                working = false
                 // Leave the finished answer up long enough to read.
                 if (geminiCaption.isNotBlank() && (optionOn("Live captions") || !optionOn("Voice replies"))) {
                     com.example.control.JoyrideAccessibilityService.instance
@@ -458,7 +473,8 @@ class JoyrideLiveService : Service() {
 
         val calls = msg["toolCall"]?.jsonObject?.get("functionCalls")?.jsonArray
         if (calls != null) {
-            if (calls.isEmpty()) return
+            if (calls.isEmpty() || stopping.get()) return
+            working = true
             if (optionOn("One command at a time") && micOpen) closeMic()
             JoyrideSessionStore.updateStatus(SessionStatus.Working)
             updateNotification(getString(R.string.notification_text_working))
@@ -466,6 +482,7 @@ class JoyrideLiveService : Service() {
             val responses = mutableListOf<JsonObject>()
             var endedByTool = false
             for (callElement in calls) {
+                if (stopping.get()) return // stopped by the user: do nothing more
                 val call = callElement.jsonObject
                 val name = call["name"]?.jsonPrimitive?.contentOrNull ?: continue
                 val id = call["id"]?.jsonPrimitive?.contentOrNull
@@ -693,6 +710,7 @@ class JoyrideLiveService : Service() {
     private fun sendCommand(text: String): Boolean {
         val socket = micSocket ?: return false
         closeMic()
+        working = true
         lastActivityMs = android.os.SystemClock.uptimeMillis()
         userCaption.clear()
         userCaption.append(text)
@@ -977,6 +995,7 @@ class JoyrideLiveService : Service() {
                 sendDirect(socket, realtimeInput("audio", "audio/pcm;rate=" + AudioEngine.CAPTURE_SAMPLE_RATE, pcmChunk))
             }
             micOpen = true
+            working = false
         } catch (e: Exception) {
             Log.w(TAG, "Could not open microphone", e)
             resumeOtherAudio()
@@ -990,6 +1009,7 @@ class JoyrideLiveService : Service() {
     private fun closeMic() {
         if (!micOpen) return
         micOpen = false
+        working = true
         micAudio?.stopCapture()
         resumeOtherAudio()
         micSocket?.let { sendDirect(it, "{\"realtimeInput\":{\"audioStreamEnd\":true}}") }
@@ -1064,6 +1084,7 @@ class JoyrideLiveService : Service() {
 
     private fun stopSession(reason: String) {
         if (!stopping.compareAndSet(false, true)) return
+        stoppedAtMs = android.os.SystemClock.uptimeMillis()
         cleanupResources()
         JoyrideSessionStore.updateStatus(SessionStatus.Ended(reason))
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1072,6 +1093,7 @@ class JoyrideLiveService : Service() {
 
     private fun cleanupResources() {
         running = false
+        working = false
         micOpen = false
         resumeOtherAudio()
         micAudio = null

@@ -615,8 +615,11 @@ class JoyrideAccessibilityService : AccessibilityService() {
 
     private fun bubbleColor(): Int = when (JoyrideSessionStore.state.value.status) {
         is SessionStatus.Listening, is SessionStatus.Working ->
-            if (com.example.live.JoyrideLiveService.micOpen) 0xFF10B981.toInt() // green: listening
-            else 0xFF8B5CF6.toInt() // purple: working, mic off
+            when {
+                com.example.live.JoyrideLiveService.micOpen -> 0xFF10B981.toInt() // green: listening
+                com.example.live.JoyrideLiveService.working -> 0xFFE11D48.toInt() // red: working, press to stop
+                else -> 0xFF8B5CF6.toInt() // purple: finished, press for another command
+            }
         is SessionStatus.Connecting -> 0xFFF59E0B.toInt()
         else -> 0xFF2F7BFF.toInt()
     }
@@ -643,6 +646,11 @@ class JoyrideAccessibilityService : AccessibilityService() {
                         val r = width / 2f
                         fill.color = bubbleColor()
                         canvas.drawCircle(r, r, r * 0.92f, fill)
+                        if (com.example.live.JoyrideLiveService.working) {
+                            mark.style = android.graphics.Paint.Style.FILL
+                            canvas.drawRoundRect(r * 0.64f, r * 0.64f, r * 1.36f, r * 1.36f, r * 0.1f, r * 0.1f, mark)
+                            return
+                        }
                         val w = r * 0.30f
                         mark.style = android.graphics.Paint.Style.FILL
                         canvas.drawRoundRect(r - w / 2f, r * 0.48f, r + w / 2f, r * 1.12f, w / 2f, w / 2f, mark)
@@ -731,6 +739,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
                                 dragging -> snapBubble(v, lp, animate = true)
                                 e.actionMasked == android.view.MotionEvent.ACTION_UP -> {
                                     v.performClick()
+                                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                                     toggleSession()
                                 }
                             }
@@ -745,10 +754,14 @@ class JoyrideAccessibilityService : AccessibilityService() {
                 val refresh = object : Runnable {
                     override fun run() {
                         if (bubble === view) {
-                            // See-through while a session runs, so it hides less of the app.
-                            view.alpha = if (sessionActive()) 0.55f else 1f
+                            // Mostly see-through; a little stronger while a press would stop Gemini.
+                            view.alpha = when {
+                                dragging -> 0.9f
+                                com.example.live.JoyrideLiveService.working -> 0.5f
+                                else -> 0.3f
+                            }
                             view.invalidate()
-                            overlayHandler.postDelayed(this, 700L)
+                            overlayHandler.postDelayed(this, 250L)
                         }
                     }
                 }
@@ -768,11 +781,21 @@ class JoyrideAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Lets Gemini's gestures go through the bubble (it would otherwise catch taps under it). */
-    fun passThroughBubble(durationMs: Long) {
+    /**
+     * Lets a gesture go through the bubble, but only when it really passes under it. Otherwise the
+     * bubble stays pressable, so the user can always stop Gemini.
+     */
+    fun passThroughBubble(durationMs: Long, x1: Float, y1: Float, x2: Float, y2: Float) {
         overlayHandler.post {
             val v = bubble ?: return@post
             val lp = bubbleParams ?: return@post
+            val pad = lp.width / 2f
+            val covered = (0..20).any { i ->
+                val x = x1 + (x2 - x1) * i / 20f
+                val y = y1 + (y2 - y1) * i / 20f
+                x > lp.x - pad && x < lp.x + lp.width + pad && y > lp.y - pad && y < lp.y + lp.height + pad
+            }
+            if (!covered) return@post
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             runCatching { getSystemService(WindowManager::class.java).updateViewLayout(v, lp) }
             overlayHandler.removeCallbacks(restoreBubbleTouch)
@@ -1022,13 +1045,9 @@ class JoyrideAccessibilityService : AccessibilityService() {
     private fun toggleSession() {
         try {
             if (com.example.live.JoyrideLiveService.running) {
-                // Mic off (Gemini working): tap to give another command. Mic on: tap to stop.
-                if (com.example.live.JoyrideLiveService.micOpen) {
-                    startService(com.example.live.JoyrideLiveService.createStopIntent(this))
-                } else {
-                    startService(com.example.live.JoyrideLiveService.createListenIntent(this))
-                }
-            } else {
+                // Working or listening: one press stops. Finished: press to give another command.
+                startService(com.example.live.JoyrideLiveService.createPressIntent(this))
+            } else if (!com.example.live.JoyrideLiveService.justStopped()) {
                 startActivity(
                     Intent(this, com.example.QuickStartActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -1218,8 +1237,9 @@ class AccessibilityControlExecutor(
         val p = CoordinateMapper.toScreenPixels(x, y, screen)
         val path = Path().apply { moveTo(p.x, p.y) }
         svc.showTapDot(p.x, p.y)
-        svc.passThroughBubble(holdMs + 400L)
+        svc.passThroughBubble(holdMs + 200L, p.x, p.y, p.x, p.y)
         kotlinx.coroutines.delay(80L)
+        if (!com.example.live.JoyrideLiveService.running) return false
         return svc.stroke(path, holdMs)
     }
 
@@ -1228,8 +1248,9 @@ class AccessibilityControlExecutor(
         val b = CoordinateMapper.toScreenPixels(x2, y2, screen)
         val path = Path().apply { moveTo(a.x, a.y); lineTo(b.x, b.y) }
         svc.showTapDot(a.x, a.y)
-        svc.passThroughBubble(700L)
+        svc.passThroughBubble(500L, a.x, a.y, b.x, b.y)
         kotlinx.coroutines.delay(80L)
+        if (!com.example.live.JoyrideLiveService.running) return false
         return svc.stroke(path, 300L)
     }
 
