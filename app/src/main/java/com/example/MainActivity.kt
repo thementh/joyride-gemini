@@ -217,10 +217,19 @@ class MainActivity : ComponentActivity() {
 
 /** Invisible trampoline used by the floating bubble: starts a session with no prompts. */
 class QuickStartActivity : android.app.Activity() {
+    /** If the bubble was closed, show it again; the same press also takes a command. */
+    private fun bringBubbleBack() {
+        val controls = com.example.control.JoyrideAccessibilityService.instance ?: return
+        if (controls.bubbleEnabled) return
+        controls.setBubbleEnabled(true)
+        com.example.control.JoyrideSessionStore.setQuickOption("Floating bubble", true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (JoyrideLiveService.running) {
             // Working or listening: stop. Finished: listen for another command.
+            if (!JoyrideLiveService.micOpen && !JoyrideLiveService.working) bringBubbleBack()
             startService(JoyrideLiveService.createPressIntent(this))
             finish()
             return
@@ -230,13 +239,7 @@ class QuickStartActivity : android.app.Activity() {
             return
         }
         val controls = com.example.control.JoyrideAccessibilityService.instance
-        // The bubble was closed: the tile brings it back first. The next press talks as usual.
-        if (controls != null && !controls.bubbleEnabled) {
-            controls.setBubbleEnabled(true)
-            com.example.control.JoyrideSessionStore.setQuickOption("Floating bubble", true)
-            finish()
-            return
-        }
+        bringBubbleBack()
         val ready = controls != null && controls.canScreenshot &&
             GeminiKeyStore.read(this) != null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -262,9 +265,6 @@ class JoyrideTileService : android.service.quicksettings.TileService() {
                 android.service.quicksettings.Tile.STATE_INACTIVE
             }
             tile.subtitle = when {
-                !JoyrideLiveService.running &&
-                    com.example.control.JoyrideAccessibilityService.instance?.bubbleEnabled == false ->
-                    "Tap to show bubble"
                 !JoyrideLiveService.running -> "Tap to start"
                 JoyrideLiveService.micOpen -> "Listening"
                 JoyrideLiveService.working -> "Working, tap to stop"
