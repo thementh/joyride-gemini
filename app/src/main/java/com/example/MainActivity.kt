@@ -230,6 +230,13 @@ class QuickStartActivity : android.app.Activity() {
             return
         }
         val controls = com.example.control.JoyrideAccessibilityService.instance
+        // The bubble was closed: the tile brings it back first. The next press talks as usual.
+        if (controls != null && !controls.bubbleEnabled) {
+            controls.setBubbleEnabled(true)
+            com.example.control.JoyrideSessionStore.setQuickOption("Floating bubble", true)
+            finish()
+            return
+        }
         val ready = controls != null && controls.canScreenshot &&
             GeminiKeyStore.read(this) != null &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -255,6 +262,9 @@ class JoyrideTileService : android.service.quicksettings.TileService() {
                 android.service.quicksettings.Tile.STATE_INACTIVE
             }
             tile.subtitle = when {
+                !JoyrideLiveService.running &&
+                    com.example.control.JoyrideAccessibilityService.instance?.bubbleEnabled == false ->
+                    "Tap to show bubble"
                 !JoyrideLiveService.running -> "Tap to start"
                 JoyrideLiveService.micOpen -> "Listening"
                 JoyrideLiveService.working -> "Working, tap to stop"

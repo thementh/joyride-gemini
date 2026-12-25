@@ -834,7 +834,7 @@ class JoyrideAccessibilityService : AccessibilityService() {
         runCatching {
             android.widget.Toast.makeText(
                 this,
-                "Bubble hidden. Use the Joyride Quick Settings tile, or turn the bubble back on in Joyride's Options.",
+                "Bubble hidden. Tap the Joyride tile to bring it back.",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
